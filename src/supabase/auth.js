@@ -16,13 +16,20 @@ export async function signUpTrader(name, mobile, password) {
   const userId = data.user?.id;
   if (!userId) return { ok: false, error: 'Signup fail ho gaya, dobara try karein' };
 
+  // Trial length is a Table Editor setting (app_settings.trial_days),
+  // not hardcoded, so the business can change it without a code/SQL
+  // change — 30 is only the fallback if that row is ever missing.
+  const { data: settings } = await supabase.from('app_settings').select('trial_days').eq('id', 1).maybeSingle();
+  const trialDays = settings?.trial_days ?? 30;
+  const subscriptionExpiresAt = new Date(Date.now() + trialDays * 24 * 60 * 60 * 1000).toISOString();
+
   const { error: insertError } = await supabase
     .from('traders')
-    .insert({ id: userId, name, mobile });
+    .insert({ id: userId, name, mobile, subscription_expires_at: subscriptionExpiresAt });
   if (insertError) {
     return { ok: false, error: insertError.message.includes('unique') ? 'Ye mobile number pehle se registered hai' : insertError.message };
   }
-  return { ok: true };
+  return { ok: true, trialDays, expiresAt: subscriptionExpiresAt };
 }
 
 export async function loginWithMobile(mobile, password) {

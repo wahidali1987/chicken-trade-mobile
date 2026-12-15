@@ -1,23 +1,35 @@
 import React from 'react';
-import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, Image } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { DrawerContentScrollView, DrawerItemList } from '@react-navigation/drawer';
 import { useApp } from '../context/AppContext';
 import { colors, spacing, type } from '../theme';
 import { LANGUAGES, LANGUAGE_LABELS } from '../i18n/translations';
+import { getAppVersion } from '../utils/version';
 
 export default function CustomDrawerContent(props) {
-  const { traderAccount, staff, session, logout, language, setLanguage, t, isOnline, pendingCount } = useApp();
+  const { traderAccount, staff, session, logout, language, setLanguage, t, isOnline, pendingCount, subscription, isReadOnly } = useApp();
   const insets = useSafeAreaInsets();
   const currentStaff = staff.find((s) => s.id === session?.staffId);
   const displayName = session?.role === 'trader' ? traderAccount?.name : currentStaff?.name;
-  const displayRole = session?.role === 'trader' ? 'Trader' : currentStaff?.role;
+  const displayRole = session?.role === 'trader' ? t('role_trader') : currentStaff?.role;
+
+  const trialDaysLeft =
+    subscription.status === 'trial' && subscription.expiresAt
+      ? Math.ceil((new Date(subscription.expiresAt) - new Date()) / (1000 * 60 * 60 * 24))
+      : null;
 
   return (
     <View style={{ flex: 1 }}>
       <DrawerContentScrollView {...props}>
         <View style={styles.header}>
-          <Text style={type.h1}>{t('appName')}</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
+            <Image source={require('../../assets/icon.png')} style={styles.logo} />
+            <Text style={type.h1}>{t('appName')}</Text>
+            {getAppVersion() ? (
+              <Text style={{ fontSize: 11, color: colors.textMuted }}>{`v${getAppVersion()}`}</Text>
+            ) : null}
+          </View>
           {displayName ? (
             <Text style={[type.small, { marginTop: 4 }]}>
               {displayName}
@@ -36,6 +48,18 @@ export default function CustomDrawerContent(props) {
           </View>
         ) : null}
 
+        {isReadOnly ? (
+          <View style={[styles.statusBanner, { backgroundColor: colors.dangerBg }]}>
+            <Text style={[styles.statusText, { color: colors.danger }]}>{t('subscription_expired')}</Text>
+          </View>
+        ) : trialDaysLeft !== null && trialDaysLeft <= 7 ? (
+          <View style={[styles.statusBanner, { backgroundColor: colors.warningBg }]}>
+            <Text style={[styles.statusText, { color: colors.warning }]}>
+              {t('subscription_trialDays').replace('{n}', String(Math.max(trialDaysLeft, 0)))}
+            </Text>
+          </View>
+        ) : null}
+
         <View style={styles.languageSection}>
           <Text style={[type.label, { marginBottom: spacing.xs }]}>{t('language')}</Text>
           <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap' }}>
@@ -47,10 +71,10 @@ export default function CustomDrawerContent(props) {
                   onPress={() => setLanguage(lang)}
                   style={[
                     styles.langChip,
-                    { backgroundColor: active ? colors.text : colors.card },
+                    { backgroundColor: active ? colors.accent : colors.card, borderColor: active ? colors.accent : colors.border },
                   ]}
                 >
-                  <Text style={{ fontSize: 12, color: active ? colors.card : colors.textSecondary }}>
+                  <Text style={{ fontSize: 12, fontWeight: active ? '700' : '400', color: active ? '#fff' : colors.textSecondary }}>
                     {LANGUAGE_LABELS[lang]}
                   </Text>
                 </TouchableOpacity>
@@ -80,6 +104,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: colors.border,
   },
+  logo: { width: 32, height: 32, borderRadius: 8 },
   languageSection: {
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.md,

@@ -1,4 +1,5 @@
 import * as SQLite from 'expo-sqlite';
+import * as Crypto from 'expo-crypto';
 
 // Offline-first local cache/mirror of the trader's Supabase data. Every
 // row's id is the SAME uuid Supabase uses (generated on-device for new
@@ -29,6 +30,7 @@ export function initLocalDb() {
       state TEXT,
       pincode TEXT,
       default_rate REAL,
+      archived INTEGER NOT NULL DEFAULT 0,
       pending_op TEXT,
       updated_at INTEGER
     );
@@ -42,6 +44,7 @@ export function initLocalDb() {
       state TEXT,
       pincode TEXT,
       default_rate REAL,
+      archived INTEGER NOT NULL DEFAULT 0,
       pending_op TEXT,
       updated_at INTEGER
     );
@@ -71,6 +74,16 @@ export function initLocalDb() {
     ensureColumn(t, 'pending_op', 'TEXT');
     ensureColumn(t, 'updated_at', 'INTEGER');
   });
+  ensureColumn('farmers', 'archived', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('customers', 'archived', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('farmers', 'payments', 'TEXT');
+  ensureColumn('customers', 'payments', 'TEXT');
+  // Tombstones — ids of payments this device has deleted, kept forever
+  // (not just removed from `payments`) so a sync merge never resurrects
+  // one that another device's copy still has. See mergeById in
+  // offline/sync.js.
+  ensureColumn('farmers', 'deleted_payment_ids', 'TEXT');
+  ensureColumn('customers', 'deleted_payment_ids', 'TEXT');
 }
 
 // Wipes the cache on logout so the next trader/staff to log in on this
@@ -84,6 +97,16 @@ export function clearLocalDb() {
   `);
 }
 
+function parsePayments(raw) {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 function rowToFarmer(r) {
   return {
     id: r.id,
@@ -94,6 +117,9 @@ function rowToFarmer(r) {
     state: r.state || '',
     pincode: r.pincode || '',
     defaultRate: Number(r.default_rate) || 0,
+    archived: !!r.archived,
+    payments: parsePayments(r.payments),
+    deletedPaymentIds: parsePayments(r.deleted_payment_ids),
   };
 }
 
@@ -107,6 +133,9 @@ function rowToCustomer(r) {
     state: r.state || '',
     pincode: r.pincode || '',
     defaultRate: Number(r.default_rate) || 0,
+    archived: !!r.archived,
+    payments: parsePayments(r.payments),
+    deletedPaymentIds: parsePayments(r.deleted_payment_ids),
   };
 }
 
@@ -120,8 +149,20 @@ function rowToStaff(r) {
   };
 }
 
+const DEFAULT_VEHICLE = { vehicleNumber: '', ratePerKm: 0, startKm: 0, endKm: 0, totalKm: 0 };
+
 function rowToOrder(r) {
-  return { id: r.id, date: r.date, status: r.status, ...JSON.parse(r.data) };
+  const data = JSON.parse(r.data);
+  return {
+    id: r.id,
+    date: r.date,
+    status: r.status,
+    ...data,
+    // Orders saved before the Vehicle feature existed have no `vehicle`
+    // key at all — every screen assumes order.vehicle.* is always safe
+    // to read, so default it here once instead of guarding every call site.
+    vehicle: { ...DEFAULT_VEHICLE, ...(data.vehicle || {}) },
+  };
 }
 
 export function loadAllLocal() {
@@ -135,9 +176,9 @@ export function loadAllLocal() {
 // ---- farmers ----
 export function localInsertFarmer(f) {
   db.runSync(
-    `INSERT INTO farmers (id, name, mobile, area, district, state, pincode, default_rate, pending_op, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'insert', ?)`,
-    [f.id, f.name, f.mobile || '', f.area || '', f.district || '', f.state || '', f.pincode || '', f.defaultRate || 0, Date.now()]
+    `INSERT INTO farmers (id, name, mobile, area, district, state, pincode, default_rate, archived, payments, deleted_payment_ids, pending_op, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'insert', ?)`,
+    [f.id, f.name, f.mobile || '', f.area || '', f.district || '', f.state || '', f.pincode || '', f.defaultRate || 0, f.archived ? 1 : 0, JSON.stringify(f.payments || []), JSON.stringify(f.deletedPaymentIds || []), Date.now()]
   );
 }
 
@@ -146,18 +187,18 @@ export function localUpdateFarmer(id, patch) {
   if (!current) return;
   const next = { ...rowToFarmer(current), ...patch };
   db.runSync(
-    `UPDATE farmers SET name=?, mobile=?, area=?, district=?, state=?, pincode=?, default_rate=?,
+    `UPDATE farmers SET name=?, mobile=?, area=?, district=?, state=?, pincode=?, default_rate=?, archived=?, payments=?, deleted_payment_ids=?,
      pending_op = COALESCE(pending_op, 'update'), updated_at=? WHERE id=?`,
-    [next.name, next.mobile, next.area, next.district, next.state, next.pincode, next.defaultRate, Date.now(), id]
+    [next.name, next.mobile, next.area, next.district, next.state, next.pincode, next.defaultRate, next.archived ? 1 : 0, JSON.stringify(next.payments || []), JSON.stringify(next.deletedPaymentIds || []), Date.now(), id]
   );
 }
 
 // ---- customers ----
 export function localInsertCustomer(c) {
   db.runSync(
-    `INSERT INTO customers (id, name, mobile, address, district, state, pincode, default_rate, pending_op, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'insert', ?)`,
-    [c.id, c.name, c.mobile || '', c.address || '', c.district || '', c.state || '', c.pincode || '', c.defaultRate || 0, Date.now()]
+    `INSERT INTO customers (id, name, mobile, address, district, state, pincode, default_rate, archived, payments, deleted_payment_ids, pending_op, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'insert', ?)`,
+    [c.id, c.name, c.mobile || '', c.address || '', c.district || '', c.state || '', c.pincode || '', c.defaultRate || 0, c.archived ? 1 : 0, JSON.stringify(c.payments || []), JSON.stringify(c.deletedPaymentIds || []), Date.now()]
   );
 }
 
@@ -166,9 +207,9 @@ export function localUpdateCustomer(id, patch) {
   if (!current) return;
   const next = { ...rowToCustomer(current), ...patch };
   db.runSync(
-    `UPDATE customers SET name=?, mobile=?, address=?, district=?, state=?, pincode=?, default_rate=?,
+    `UPDATE customers SET name=?, mobile=?, address=?, district=?, state=?, pincode=?, default_rate=?, archived=?, payments=?, deleted_payment_ids=?,
      pending_op = COALESCE(pending_op, 'update'), updated_at=? WHERE id=?`,
-    [next.name, next.mobile, next.address, next.district, next.state, next.pincode, next.defaultRate, Date.now(), id]
+    [next.name, next.mobile, next.address, next.district, next.state, next.pincode, next.defaultRate, next.archived ? 1 : 0, JSON.stringify(next.payments || []), JSON.stringify(next.deletedPaymentIds || []), Date.now(), id]
   );
 }
 
@@ -236,12 +277,12 @@ export function getPendingCount() {
 export function mergePulledFarmers(rows) {
   rows.forEach((f) => {
     db.runSync(
-      `INSERT INTO farmers (id, name, mobile, area, district, state, pincode, default_rate, pending_op, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+      `INSERT INTO farmers (id, name, mobile, area, district, state, pincode, default_rate, archived, payments, deleted_payment_ids, pending_op, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
        ON CONFLICT(id) DO UPDATE SET name=excluded.name, mobile=excluded.mobile, area=excluded.area,
        district=excluded.district, state=excluded.state, pincode=excluded.pincode, default_rate=excluded.default_rate,
-       updated_at=excluded.updated_at WHERE farmers.pending_op IS NULL`,
-      [f.id, f.name, f.mobile || '', f.area || '', f.district || '', f.state || '', f.pincode || '', f.defaultRate || 0, Date.now()]
+       archived=excluded.archived, payments=excluded.payments, deleted_payment_ids=excluded.deleted_payment_ids, updated_at=excluded.updated_at WHERE farmers.pending_op IS NULL`,
+      [f.id, f.name, f.mobile || '', f.area || '', f.district || '', f.state || '', f.pincode || '', f.defaultRate || 0, f.archived ? 1 : 0, JSON.stringify(f.payments || []), JSON.stringify(f.deletedPaymentIds || []), Date.now()]
     );
   });
 }
@@ -249,12 +290,12 @@ export function mergePulledFarmers(rows) {
 export function mergePulledCustomers(rows) {
   rows.forEach((c) => {
     db.runSync(
-      `INSERT INTO customers (id, name, mobile, address, district, state, pincode, default_rate, pending_op, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+      `INSERT INTO customers (id, name, mobile, address, district, state, pincode, default_rate, archived, payments, deleted_payment_ids, pending_op, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
        ON CONFLICT(id) DO UPDATE SET name=excluded.name, mobile=excluded.mobile, address=excluded.address,
        district=excluded.district, state=excluded.state, pincode=excluded.pincode, default_rate=excluded.default_rate,
-       updated_at=excluded.updated_at WHERE customers.pending_op IS NULL`,
-      [c.id, c.name, c.mobile || '', c.address || '', c.district || '', c.state || '', c.pincode || '', c.defaultRate || 0, Date.now()]
+       archived=excluded.archived, payments=excluded.payments, deleted_payment_ids=excluded.deleted_payment_ids, updated_at=excluded.updated_at WHERE customers.pending_op IS NULL`,
+      [c.id, c.name, c.mobile || '', c.address || '', c.district || '', c.state || '', c.pincode || '', c.defaultRate || 0, c.archived ? 1 : 0, JSON.stringify(c.payments || []), JSON.stringify(c.deletedPaymentIds || []), Date.now()]
     );
   });
 }
@@ -272,4 +313,129 @@ export function mergePulledOrders(rows) {
       [o.id, o.date, o.status, orderPayload(o), Date.now()]
     );
   });
+}
+
+// ---- multi-device conflict handling ----
+//
+// Weighing readings and expenses used to have no stable id (only their
+// array index), so two devices adding different entries to the same order
+// offline had no way to tell their entries apart on sync — whichever
+// device pushed last silently wiped the other's entry. Payments already
+// had a stable `id` (see addFarmerPayment/addCustomerPayment) and don't
+// need this. Runs once at app start; a no-op once every row already has
+// ids. Any order it touches gets marked pending so the new ids reach the
+// other devices too on the next sync.
+export function backfillMissingIds() {
+  const rows = db.getAllSync('SELECT * FROM orders');
+  rows.forEach((r) => {
+    const data = JSON.parse(r.data);
+    let changed = false;
+    const stampWeighings = (lines) =>
+      (lines || []).map((line) => ({
+        ...line,
+        weighings: (line.weighings || []).map((w) => {
+          if (w.id) return w;
+          changed = true;
+          return { ...w, id: Crypto.randomUUID() };
+        }),
+      }));
+    data.farmerLines = stampWeighings(data.farmerLines);
+    data.customerLines = stampWeighings(data.customerLines);
+    data.expenses = (data.expenses || []).map((e) => {
+      if (e.id) return e;
+      changed = true;
+      return { ...e, id: Crypto.randomUUID() };
+    });
+    if (changed) {
+      db.runSync(
+        `UPDATE orders SET data=?, pending_op = COALESCE(pending_op, 'update'), updated_at=? WHERE id=?`,
+        [JSON.stringify(data), Date.now(), r.id]
+      );
+    }
+  });
+}
+
+// One-time cleanup for orders created while an earlier build of
+// removeSubParty used to just hide a deleted sub-farmer/sub-customer
+// (clearing/keeping its id on the reading but leaving the group gone) —
+// those readings are tagged with a subFarmerId that no longer matches
+// any entry in subFarmers/subCustomers, so nothing in the app can show
+// them any more, yet they still silently counted toward the order's
+// amount/due. Deleting a group now actually deletes its readings (see
+// removeSubParty), so this just finishes that same cleanup retroactively
+// for data left over from before that change. Runs once at app start; a
+// no-op once there's nothing orphaned left.
+export function pruneOrphanedWeighings() {
+  const rows = db.getAllSync('SELECT * FROM orders');
+  rows.forEach((r) => {
+    const data = JSON.parse(r.data);
+    let changed = false;
+    const removedIds = [];
+    const pruneLines = (lines, subKey) =>
+      (lines || []).map((line) => {
+        const validIds = new Set((line[subKey] || []).map((sp) => sp.id));
+        const weighings = (line.weighings || []).filter((w) => {
+          const keep = !w.subFarmerId || validIds.has(w.subFarmerId);
+          if (!keep && w.id) removedIds.push(w.id);
+          return keep;
+        });
+        const dharaPhotos = (line.dharaPhotos || []).filter((p) => {
+          const keep = !p.subFarmerId || validIds.has(p.subFarmerId);
+          if (!keep && p.id) removedIds.push(p.id);
+          return keep;
+        });
+        if (weighings.length !== (line.weighings || []).length || dharaPhotos.length !== (line.dharaPhotos || []).length) {
+          changed = true;
+        }
+        return { ...line, weighings, dharaPhotos };
+      });
+    data.farmerLines = pruneLines(data.farmerLines, 'subFarmers');
+    data.customerLines = pruneLines(data.customerLines, 'subCustomers');
+    if (changed) {
+      // Without recording these in `deletedIds` (the same tombstone list
+      // removeWeighing/removeExpense use), a later sync merge would just
+      // pull the exact same readings back in from a device/server copy
+      // that hasn't pruned them yet — which is exactly how this leftover
+      // data survived a previous app restart.
+      if (removedIds.length) {
+        const existingDeleted = data.deletedIds || [];
+        data.deletedIds = Array.from(new Set([...existingDeleted, ...removedIds]));
+      }
+      db.runSync(
+        `UPDATE orders SET data=?, pending_op = COALESCE(pending_op, 'update'), updated_at=? WHERE id=?`,
+        [JSON.stringify(data), Date.now(), r.id]
+      );
+    }
+  });
+}
+
+// Writes the fully-resolved (already conflict-merged, by sync.js) version
+// of a row back to the local cache and clears its pending flag — used
+// only right after that row has actually been pushed successfully, so the
+// on-device copy matches what the server now holds instead of the
+// pre-merge local copy that was pending.
+export function finalizeOrderAfterSync(order) {
+  const { id, date, status, ...rest } = order;
+  db.runSync(
+    `UPDATE orders SET date=?, status=?, data=?, pending_op=NULL, updated_at=? WHERE id=?`,
+    [date, status, JSON.stringify(rest), Date.now(), id]
+  );
+}
+
+export function finalizeFarmerAfterSync(farmer) {
+  db.runSync(
+    `UPDATE farmers SET name=?, mobile=?, area=?, district=?, state=?, pincode=?, default_rate=?, archived=?, payments=?, deleted_payment_ids=?,
+     pending_op=NULL, updated_at=? WHERE id=?`,
+    [farmer.name, farmer.mobile || '', farmer.area || '', farmer.district || '', farmer.state || '', farmer.pincode || '',
+     farmer.defaultRate || 0, farmer.archived ? 1 : 0, JSON.stringify(farmer.payments || []), JSON.stringify(farmer.deletedPaymentIds || []), Date.now(), farmer.id]
+  );
+}
+
+export function finalizeCustomerAfterSync(customer) {
+  db.runSync(
+    `UPDATE customers SET name=?, mobile=?, address=?, district=?, state=?, pincode=?, default_rate=?, archived=?, payments=?, deleted_payment_ids=?,
+     pending_op=NULL, updated_at=? WHERE id=?`,
+    [customer.name, customer.mobile || '', customer.address || '', customer.district || '', customer.state || '', customer.pincode || '',
+     customer.defaultRate || 0, customer.archived ? 1 : 0, JSON.stringify(customer.payments || []), JSON.stringify(customer.deletedPaymentIds || []), Date.now(), customer.id]
+  );
 }

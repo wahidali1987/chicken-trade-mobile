@@ -1,6 +1,6 @@
 import { translations } from './translations';
 
-export const DEFAULT_LANGUAGE = 'hinglish';
+export const DEFAULT_LANGUAGE = 'english';
 
 export function translate(language, key) {
   const dict = translations[language] || translations[DEFAULT_LANGUAGE];

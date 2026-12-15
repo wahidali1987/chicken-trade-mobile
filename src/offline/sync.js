@@ -6,6 +6,9 @@ import {
   mergePulledCustomers,
   mergePulledStaff,
   mergePulledOrders,
+  finalizeOrderAfterSync,
+  finalizeFarmerAfterSync,
+  finalizeCustomerAfterSync,
 } from '../db/localDb';
 
 function orderPayload(order) {
@@ -13,20 +16,123 @@ function orderPayload(order) {
   return rest;
 }
 
-// Push every locally-changed row to Supabase (upsert on id covers both
-// the first-time-created and edited-since-last-sync cases), then clear
-// its pending flag once it lands. One row failing (e.g. this one push
-// call happens to lose network mid-way) doesn't block the rest.
-async function pushTable(table, traderId, toRow) {
+function unionIds(a, b) {
+  return Array.from(new Set([...(a || []), ...(b || [])]));
+}
+
+// Merges two copies of the same id-keyed array (payment entries, weighing
+// readings, expenses) so an entry added on ANOTHER device between our last
+// pull and this push survives instead of being silently wiped out by a
+// whole-row overwrite — see the multi-device conflict note in sync.js's
+// pushOrders/pushPartyPayments. `local` wins when the same id exists on
+// both sides (it's the edit actually in flight right now); anything else
+// present on either side is kept — EXCEPT an id in `deletedIds`: that one
+// was deliberately removed (by this device or another) and must not come
+// back just because the other side's copy still has it. Entries from
+// before ids existed (no `id` at all) can't be matched and are only kept
+// from the local side, to avoid duplicating them.
+function mergeById(localArr, remoteArr, deletedIds) {
+  const deleted = deletedIds instanceof Set ? deletedIds : new Set(deletedIds || []);
+  const local = Array.isArray(localArr) ? localArr : [];
+  const remote = Array.isArray(remoteArr) ? remoteArr : [];
+  const byId = new Map();
+  remote.forEach((item) => item && item.id && !deleted.has(item.id) && byId.set(item.id, item));
+  local.forEach((item) => item && item.id && !deleted.has(item.id) && byId.set(item.id, item));
+  const withoutIds = local.filter((item) => item && !item.id);
+  return [...byId.values(), ...withoutIds].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+}
+
+function mergeLines(localLines, remoteLines, keyField, deletedIds) {
+  const local = Array.isArray(localLines) ? localLines : [];
+  const remote = Array.isArray(remoteLines) ? remoteLines : [];
+  const remoteByKey = new Map(remote.map((l) => [l[keyField], l]));
+  const seen = new Set();
+  const merged = local.map((line) => {
+    seen.add(line[keyField]);
+    const remoteLine = remoteByKey.get(line[keyField]);
+    if (!remoteLine) return line;
+    return {
+      ...remoteLine,
+      ...line,
+      weighings: mergeById(line.weighings, remoteLine.weighings, deletedIds),
+      dharaPhotos: mergeById(line.dharaPhotos, remoteLine.dharaPhotos, deletedIds),
+    };
+  });
+  remote.forEach((remoteLine) => {
+    if (!seen.has(remoteLine[keyField])) merged.push(remoteLine);
+  });
+  return merged;
+}
+
+function mergeOrderData(localOrder, remoteData) {
+  if (!remoteData) return localOrder;
+  // Tombstones union forward forever (both sides now know about every
+  // delete either of them has made) — see removeWeighing/removeExpense
+  // in AppContext.js, which add to this list instead of just filtering
+  // the entry out.
+  const deletedIds = unionIds(localOrder.deletedIds, remoteData.deletedIds);
+  return {
+    ...localOrder,
+    deletedIds,
+    farmerLines: mergeLines(localOrder.farmerLines, remoteData.farmerLines, 'farmerId', deletedIds),
+    customerLines: mergeLines(localOrder.customerLines, remoteData.customerLines, 'customerId', deletedIds),
+    expenses: mergeById(localOrder.expenses, remoteData.expenses, deletedIds),
+  };
+}
+
+// Push every locally-changed row to Supabase. Orders and party payments
+// get a conflict-aware merge first (see mergeById/mergeOrderData above);
+// one row failing (e.g. this one push call happens to lose network
+// mid-way) doesn't block the rest.
+async function pushOrders(traderId) {
+  const pending = getPendingRows('orders');
+  for (const order of pending) {
+    const { data: remoteRow } = await supabase
+      .from('orders')
+      .select('data')
+      .eq('id', order.id)
+      .eq('trader_id', traderId)
+      .maybeSingle();
+    const toPush = remoteRow ? mergeOrderData(order, remoteRow.data || {}) : order;
+    const { error } = await supabase
+      .from('orders')
+      .upsert({ trader_id: traderId, id: toPush.id, date: toPush.date, status: toPush.status, data: orderPayload(toPush) });
+    if (!error) {
+      finalizeOrderAfterSync(toPush);
+      clearPending('orders', order.id);
+    }
+  }
+}
+
+async function pushPartyPayments(table, traderId, toRow) {
   const pending = getPendingRows(table);
+  const finalize = table === 'farmers' ? finalizeFarmerAfterSync : finalizeCustomerAfterSync;
   for (const row of pending) {
-    const { error } = await supabase.from(table).upsert({ trader_id: traderId, ...toRow(row) });
-    if (!error) clearPending(table, row.id);
+    const { data: remoteRow } = await supabase
+      .from(table)
+      .select('payments, deleted_payment_ids')
+      .eq('id', row.id)
+      .eq('trader_id', traderId)
+      .maybeSingle();
+    let toPush = row;
+    if (remoteRow) {
+      const deletedPaymentIds = unionIds(row.deletedPaymentIds, remoteRow.deleted_payment_ids);
+      toPush = {
+        ...row,
+        payments: mergeById(row.payments, remoteRow.payments, deletedPaymentIds),
+        deletedPaymentIds,
+      };
+    }
+    const { error } = await supabase.from(table).upsert({ trader_id: traderId, ...toRow(toPush) });
+    if (!error) {
+      finalize(toPush);
+      clearPending(table, row.id);
+    }
   }
 }
 
 export async function pushPending(traderId) {
-  await pushTable('farmers', traderId, (f) => ({
+  await pushPartyPayments('farmers', traderId, (f) => ({
     id: f.id,
     name: f.name,
     mobile: f.mobile,
@@ -35,8 +141,11 @@ export async function pushPending(traderId) {
     state: f.state,
     pincode: f.pincode,
     default_rate: f.defaultRate,
+    archived: f.archived,
+    payments: f.payments || [],
+    deleted_payment_ids: f.deletedPaymentIds || [],
   }));
-  await pushTable('customers', traderId, (c) => ({
+  await pushPartyPayments('customers', traderId, (c) => ({
     id: c.id,
     name: c.name,
     mobile: c.mobile,
@@ -45,13 +154,11 @@ export async function pushPending(traderId) {
     state: c.state,
     pincode: c.pincode,
     default_rate: c.defaultRate,
+    archived: c.archived,
+    payments: c.payments || [],
+    deleted_payment_ids: c.deletedPaymentIds || [],
   }));
-  await pushTable('orders', traderId, (o) => ({
-    id: o.id,
-    date: o.date,
-    status: o.status,
-    data: orderPayload(o),
-  }));
+  await pushOrders(traderId);
   // Staff creation always happens online-only (edge function); only
   // edits (name/role/active toggle) can be queued offline.
   const pendingStaff = getPendingRows('staff');
@@ -64,20 +171,28 @@ export async function pushPending(traderId) {
   }
 }
 
-export async function pullAll() {
+// Explicit trader_id filter on every pull — defense in depth on top of
+// Supabase RLS, not a replacement for it. RLS is what actually stops a
+// malicious client bypassing the app and calling the API directly; this
+// filter just means a single RLS misconfiguration on any one of these
+// tables doesn't instantly turn into "every trader downloads everyone
+// else's farmers/customers/orders" the next time the app syncs.
+export async function pullAll(traderId) {
   const [{ data: farmers }, { data: customers }, { data: staff }, { data: orders }] = await Promise.all([
-    supabase.from('farmers').select('*'),
-    supabase.from('customers').select('*'),
-    supabase.from('staff').select('*'),
-    supabase.from('orders').select('*'),
+    supabase.from('farmers').select('*').eq('trader_id', traderId),
+    supabase.from('customers').select('*').eq('trader_id', traderId),
+    supabase.from('staff').select('*').eq('trader_id', traderId),
+    supabase.from('orders').select('*').eq('trader_id', traderId),
   ]);
   mergePulledFarmers((farmers || []).map((r) => ({
     id: r.id, name: r.name, mobile: r.mobile, area: r.area, district: r.district,
-    state: r.state, pincode: r.pincode, defaultRate: r.default_rate,
+    state: r.state, pincode: r.pincode, defaultRate: r.default_rate, archived: r.archived,
+    payments: r.payments || [], deletedPaymentIds: r.deleted_payment_ids || [],
   })));
   mergePulledCustomers((customers || []).map((r) => ({
     id: r.id, name: r.name, mobile: r.mobile, address: r.address, district: r.district,
-    state: r.state, pincode: r.pincode, defaultRate: r.default_rate,
+    state: r.state, pincode: r.pincode, defaultRate: r.default_rate, archived: r.archived,
+    payments: r.payments || [], deletedPaymentIds: r.deleted_payment_ids || [],
   })));
   mergePulledStaff((staff || []).map((r) => ({
     id: r.id, name: r.name, mobile: r.mobile, role: r.role, active: r.active,
@@ -87,5 +202,5 @@ export async function pullAll() {
 
 export async function runSync(traderId) {
   await pushPending(traderId);
-  await pullAll();
+  await pullAll(traderId);
 }

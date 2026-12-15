@@ -1,41 +1,128 @@
 import React, { useState } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, StyleSheet, Alert } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, Alert, Modal } from 'react-native';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-aware-scroll-view';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useApp } from '../context/AppContext';
-import { Card, PrimaryButton, LabeledInput, ChoiceChips } from '../components/UI';
+import { Card, PrimaryButton, LabeledInput, ChoiceChips, MultiPhotoField, PdfExportRow } from '../components/UI';
 import { colors, spacing, type } from '../theme';
+import { pickDharaPhoto } from '../utils/photoPicker';
+import { generateMultiPartyPdf } from '../utils/orderPdf';
 
 export default function DeliveryWeighingScreen({ route, navigation }) {
   const { orderId, lineIndex } = route.params;
-  const { orders, customers, addWeighing, removeWeighing, updateOrder, lineTotals } = useApp();
+  const {
+    orders,
+    customers,
+    updateOrder,
+    lineTotals,
+    subFarmerTotals,
+    addSubParty,
+    updateSubParty,
+    removeSubParty,
+    birdTypes,
+    birdTypeLabel,
+    staffVisibility,
+    attachDharaPhoto,
+    retryDharaPhoto,
+    removeDharaPhoto,
+    isReadOnly,
+    isTrader,
+    t,
+  } = useApp();
   const order = orders.find((o) => o.id === orderId);
   const line = order.customerLines[lineIndex];
   const customer = customers.find((c) => c.id === line.customerId);
+  const canSeeRate = isTrader || staffVisibility.unloadingRate;
+  const canSeeAmount = isTrader || staffVisibility.customerDue;
+  const canSeePayment = isTrader || staffVisibility.customerPaidAmount;
+  const isLocked = order.status === 'settled' || isReadOnly;
+  const subCustomers = line.subCustomers || [];
+  // Row 0 is just the main customer's own location (no name — see
+  // NewOrderScreen), so it's not a real "extra" customer on its own.
+  const namedSubCustomers = subCustomers.filter((sp) => sp.name);
+  const dharaPhotos = line.dharaPhotos?.length
+    ? line.dharaPhotos
+    : line.dharaPhotoUri
+      ? [{ id: 'legacy', uri: line.dharaPhotoUri, uploaded: line.dharaPhotoUploaded }]
+      : [];
 
-  const [pieces, setPieces] = useState('');
-  const [weightKg, setWeightKg] = useState('');
+  const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [paymentMode, setPaymentMode] = useState(line.paymentMode);
   const [paidAmount, setPaidAmount] = useState(String(line.paidAmount || ''));
+  const [paymentNote, setPaymentNote] = useState(line.paymentNote || '');
+  const [showWeak, setShowWeak] = useState(Number(line.weakPieces || 0) > 0);
+  const [weakPieces, setWeakPieces] = useState(String(line.weakPieces || ''));
+  const [weakWeightKg, setWeakWeightKg] = useState(String(line.weakWeightKg || ''));
+  const [weakRate, setWeakRate] = useState(String(line.weakRate || ''));
 
-  const totals = lineTotals(line);
+  // Mixed-bird-type delivery (e.g. Sonali @200 and Broiler @150 sold to
+  // the same customer on the same trip) — group readings under a second
+  // priced "sub-customer" right here, instead of having to pre-plan it
+  // in NewOrderScreen. Leaving rate blank keeps the new group purely
+  // informational (billed at the line's own rate), same as every
+  // sub-customer before this existed — see lineTotals.
+  const [addingParty, setAddingParty] = useState(false);
+  const [newPartyName, setNewPartyName] = useState('');
+  const [newPartyRate, setNewPartyRate] = useState('');
+  const [newPartyBirdType, setNewPartyBirdType] = useState(() => (line.birdType || order.birdType) || birdTypes[0]?.key);
 
-  const addReading = () => {
-    if (!pieces || !weightKg) {
-      Alert.alert('Pieces aur wajan dono bharein');
-      return;
-    }
-    addWeighing(orderId, 'customer', lineIndex, {
-      pieces: Number(pieces),
-      weightKg: Number(weightKg),
-    });
-    setPieces('');
-    setWeightKg('');
+  // Editing one of those groups afterwards (name/rate/bird type) — its
+  // readings stay tagged to it by id, untouched. Deleting one is handled
+  // by removeSubParty itself (moves its readings back to Main).
+  const [editingPartyId, setEditingPartyId] = useState(null);
+  const [editName, setEditName] = useState('');
+  const [editRate, setEditRate] = useState('');
+  const [editBirdType, setEditBirdType] = useState('');
+  const [editWeakPieces, setEditWeakPieces] = useState('');
+  const [editWeakWeightKg, setEditWeakWeightKg] = useState('');
+  const [editWeakRate, setEditWeakRate] = useState('');
+
+  const confirmRemoveSubParty = (sp) => {
+    Alert.alert(t('subParty_removeConfirmTitle'), t('subParty_removeConfirmBody'), [
+      { text: t('btn_cancel'), style: 'cancel' },
+      { text: t('btn_remove'), style: 'destructive', onPress: () => removeSubParty(orderId, 'customer', lineIndex, sp.id) },
+    ]);
   };
 
+  const totals = lineTotals({
+    ...line,
+    weakPieces: Number(weakPieces || 0),
+    weakWeightKg: Number(weakWeightKg || 0),
+    weakRate: Number(weakRate || 0),
+  });
+
+  // The main card's OWN export is scoped to just the untagged/pooled
+  // readings — same as every sub-customer card's export is scoped to
+  // just its own group — so tapping Export on any one card only ever
+  // gives that card's own slice. The combined (parent + every
+  // sub-customer) receipt lives on the "All Customers" export above
+  // instead.
+  const mainLine = {
+    ...line,
+    weighings: line.weighings.filter((w) => !w.subFarmerId),
+    subCustomers: [],
+    weakPieces: Number(weakPieces || 0),
+    weakWeightKg: Number(weakWeightKg || 0),
+    weakRate: Number(weakRate || 0),
+  };
+  const mainTotals = lineTotals(mainLine);
+
   const savePayment = () => {
+    if (isLocked) {
+      navigation.goBack();
+      return;
+    }
     updateOrder(orderId, (o) => {
       const lines = [...o.customerLines];
-      lines[lineIndex] = { ...lines[lineIndex], paymentMode, paidAmount: Number(paidAmount || 0) };
+      lines[lineIndex] = {
+        ...lines[lineIndex],
+        paymentMode,
+        paidAmount: Number(paidAmount || 0),
+        paymentNote: paymentNote.trim(),
+        weakPieces: Number(weakPieces || 0),
+        weakWeightKg: Number(weakWeightKg || 0),
+        weakRate: Number(weakRate || 0),
+      };
       return { customerLines: lines };
     });
     navigation.goBack();
@@ -43,85 +130,497 @@ export default function DeliveryWeighingScreen({ route, navigation }) {
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }} edges={['top']}>
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: spacing.lg, gap: spacing.md, paddingBottom: spacing.xl }}>
-        <Text style={type.h1}>{customer?.name} \u2014 delivery wajan</Text>
-        <Text style={[type.small, { marginTop: -8 }]}>
-          Rate: \u20b9{line.rate}/{line.rateUnit === 'piece' ? 'piece' : 'kg'}
-          {line.expectedWeightKg ? ` \u00b7 Expected ~${line.expectedWeightKg} kg` : ''}
-        </Text>
+      <KeyboardAwareScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={{ padding: spacing.lg, gap: spacing.md, paddingBottom: spacing.xl * 2 }}
+        keyboardShouldPersistTaps="handled"
+        enableOnAndroid
+        extraScrollHeight={20}
+      >
+        <Text style={type.h1}>{customer?.name}</Text>
+        {line.location ? (
+          <Text style={[type.small, { marginTop: -8, color: colors.text, fontWeight: '600' }]}>
+            {`📍 ${line.location}`}
+          </Text>
+        ) : customer && [customer.address, customer.district, customer.state, customer.pincode].some(Boolean) ? (
+          <Text style={[type.small, { marginTop: -8 }]}>
+            {[customer.address, customer.district, customer.state, customer.pincode].filter(Boolean).join(', ')}
+          </Text>
+        ) : null}
+        {line.expectedWeightKg ? (
+          <Text style={[type.small, { marginTop: -8, color: colors.text, fontWeight: '700', fontSize: 13 }]}>
+            {`Expected ~${Number(line.expectedWeightKg).toFixed(3)} kg`}
+          </Text>
+        ) : null}
+
+        {isLocked ? (
+          <Card style={{ backgroundColor: colors.warningBg, borderColor: colors.warning }}>
+            <Text style={{ color: colors.warning, fontSize: 12, fontWeight: '600' }}>{isReadOnly && order.status !== 'settled' ? t('note_subscriptionReadOnly') : t('note_orderLocked')}</Text>
+          </Card>
+        ) : null}
 
         <Card>
-          <Text style={[type.label, { marginBottom: spacing.xs }]}>
-            Wajan ki dhaar (har kaante ki reading)
-          </Text>
-          {line.weighings.map((w, i) => (
-            <View key={i} style={styles.readingRow}>
-              <Text style={type.small}>{i + 1}</Text>
-              <Text style={type.body}>{w.pieces} pc</Text>
-              <Text style={type.body}>{w.weightKg} kg</Text>
-              <TouchableOpacity
-                style={{ marginLeft: 'auto' }}
-                onPress={() => removeWeighing(orderId, 'customer', lineIndex, i)}
-              >
-                <Text style={{ color: colors.danger, fontSize: 12 }}>Hatayein</Text>
-              </TouchableOpacity>
-            </View>
-          ))}
+          <Text style={[type.label, { marginBottom: spacing.xs }]}>{t('pdf_allCustomers')}</Text>
+          <PdfExportRow
+            generateFn={generateMultiPartyPdf}
+            buildParams={() => {
+              const sections = [];
+              if (mainTotals.pieces > 0) {
+                sections.push({
+                  order,
+                  party: { ...customer, name: `${customer?.name} — ${birdTypeLabel((line.birdType || order.birdType))}` },
+                  line: mainLine,
+                  totals: mainTotals,
+                  side: 'customer',
+                  canSeeRate,
+                  canSeeAmount,
+                });
+              }
+              namedSubCustomers.forEach((sp) => {
+                const bucket = subFarmerTotals(line).find((b) => b.subFarmerId === sp.id) || {
+                  pieces: 0,
+                  weightKg: 0,
+                  rate: Number(sp.rate) > 0 ? Number(sp.rate) : Number(line.rate || 0),
+                  weakPieces: Number(sp.weakPieces || 0),
+                  weakWeightKg: Number(sp.weakWeightKg || 0),
+                };
+                if (bucket.pieces <= 0) return;
+                const spLine = {
+                  ...line,
+                  location: sp.location || line.location,
+                  rate: bucket.rate,
+                  weighings: line.weighings.filter((w) => w.subFarmerId === sp.id),
+                  subCustomers: [],
+                  weakPieces: bucket.weakPieces,
+                  weakWeightKg: bucket.weakWeightKg,
+                  weakRate: Number(sp.weakRate || 0),
+                  paidAmount: 0,
+                };
+                sections.push({
+                  order,
+                  party: { ...customer, name: `${customer?.name} — ${birdTypeLabel(sp.birdType || (line.birdType || order.birdType))}` },
+                  line: spLine,
+                  totals: lineTotals(spLine),
+                  side: 'customer',
+                  canSeeRate,
+                  canSeeAmount,
+                });
+              });
+              return { order, sections };
+            }}
+          />
+        </Card>
 
-          <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm }}>
-            <View style={{ flex: 1 }}>
-              <LabeledInput
-                label="Pieces"
-                value={pieces}
-                onChangeText={setPieces}
-                keyboardType="numeric"
-              />
-            </View>
-            <View style={{ flex: 1 }}>
-              <LabeledInput
-                label="Wajan (kg)"
-                value={weightKg}
-                onChangeText={setWeightKg}
-                keyboardType="numeric"
-              />
-            </View>
-          </View>
-          <TouchableOpacity onPress={addReading}>
-            <Text style={styles.addLink}>+ Ek aur reading add karein</Text>
+        <Card>
+          <Text style={[type.h2, { marginBottom: spacing.xs }]}>
+            {customer?.name} · {birdTypeLabel((line.birdType || order.birdType))}{namedSubCustomers.length > 0 ? ` (${t('newOrder_mainCustomer')})` : ''}
+          </Text>
+          <Text style={[type.label, { marginBottom: spacing.xs }]}>
+            {t('field_dhaarLabel')}
+          </Text>
+          <TouchableOpacity
+            style={styles.readingsLink}
+            onPress={() => navigation.navigate('AddReading', { orderId, lineIndex, side: 'customer' })}
+          >
+            <Text style={type.body}>
+              {mainLine.weighings.length > 0
+                ? `${mainLine.weighings.length} ${t('label_readingsCount')}`
+                : t('label_noReadingsYet')}
+            </Text>
+            <Text style={styles.addLink}>{isLocked ? t('btn_view') : t('btn_addReading')}</Text>
           </TouchableOpacity>
 
           <View style={styles.totalsBox}>
-            <Row label="Total" value={`${totals.pieces} pc \u00b7 ${totals.weightKg} kg`} />
-            <Row label="Avg wajan/bird" value={`${totals.avgWeight.toFixed(2)} kg`} />
-            <Row label="Amount" value={`\u20b9${totals.amount.toLocaleString('en-IN')}`} />
+            <Row label={t('label_total')} value={`${mainTotals.pieces} pc \u00b7 ${Number(mainTotals.weightKg || 0).toFixed(3)} kg`} />
+            <Row label={t('field_avgWeight')} value={`${mainTotals.avgWeight.toFixed(3)} kg`} />
+            {canSeeRate ? <Row label={t('field_rate')} value={`\u20b9${Number(line.rate || 0).toFixed(2)}/${line.rateUnit === 'piece' ? 'piece' : 'kg'}`} /> : null}
+            {canSeeAmount && mainTotals.weakAmount > 0 ? (
+              <>
+                <Row
+                  label={t('field_freshBird')}
+                  value={`${mainTotals.pieces - mainTotals.weakPieces} pc \u00b7 ${Number(mainTotals.normalWeightKg || 0).toFixed(3)} kg = \u20b9${mainTotals.normalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                />
+                <Row
+                  label={t('field_weakPieces')}
+                  value={`${mainTotals.weakPieces} pc \u00b7 ${Number(mainTotals.weakWeightKg || 0).toFixed(3)} kg = \u20b9${mainTotals.weakAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                />
+              </>
+            ) : null}
+            {canSeeAmount ? <Row label={t('field_totalAmount')} value={`\u20b9${mainTotals.amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`} /> : null}
           </View>
-        </Card>
 
-        <Card>
-          <Text style={[type.h2, { marginBottom: spacing.sm }]}>Customer se payment</Text>
-          <Text style={[type.label, { marginBottom: 6 }]}>Payment mode</Text>
-          <ChoiceChips
-            options={['Cash', 'Online', 'Cheque']}
-            value={paymentMode}
-            onChange={setPaymentMode}
-          />
-          <View style={{ marginTop: spacing.sm }}>
-            <LabeledInput
-              label="Mila hua amount"
-              value={paidAmount}
-              onChangeText={setPaidAmount}
-              keyboardType="numeric"
+          {!isLocked ? (
+            showWeak ? (
+              <View style={{ marginTop: spacing.sm }}>
+                <Text style={[type.label, { marginBottom: spacing.xs }]}>{t('section_weakPieces')}</Text>
+                <View style={{ flexDirection: 'row', gap: spacing.sm, alignItems: 'flex-end' }}>
+                  <View style={{ flex: 1 }}>
+                    <LabeledInput label={t('field_pieces')} value={weakPieces} onChangeText={setWeakPieces} keyboardType="numeric" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <LabeledInput label={t('field_weakWeightKg')} value={weakWeightKg} onChangeText={setWeakWeightKg} keyboardType="numeric" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <LabeledInput label={t('field_weakRate')} value={weakRate} onChangeText={setWeakRate} keyboardType="numeric" />
+                  </View>
+                  <TouchableOpacity
+                    onPress={() => {
+                      setShowWeak(false);
+                      setWeakPieces('');
+                      setWeakWeightKg('');
+                      setWeakRate('');
+                    }}
+                    style={{ marginBottom: spacing.sm }}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  >
+                    <Text style={{ color: colors.danger, fontSize: 18, fontWeight: '700' }}>{'✕'}</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            ) : (
+              <TouchableOpacity onPress={() => setShowWeak(true)} style={{ marginTop: spacing.sm }}>
+                <Text style={styles.addLink}>{t('btn_addWeakPieces')}</Text>
+              </TouchableOpacity>
+            )
+          ) : null}
+
+          {mainTotals.pieces > 0 ? (
+            <PdfExportRow
+              buildParams={() => ({
+                order,
+                party: { ...customer, name: `${customer?.name} — ${birdTypeLabel((line.birdType || order.birdType))}` },
+                line: mainLine,
+                totals: mainTotals,
+                side: 'customer',
+                canSeeRate,
+                canSeeAmount,
+              })}
+            />
+          ) : null}
+
+          <View style={{ marginTop: spacing.md }}>
+            <MultiPhotoField
+              photos={dharaPhotos.filter((p) => !p.subFarmerId)}
+              onPick={() => !isLocked && pickDharaPhoto((uri) => attachDharaPhoto(orderId, 'customer', lineIndex, uri))}
+              onRemove={(photoId) => removeDharaPhoto(orderId, 'customer', lineIndex, photoId)}
+              onRetry={(p) => retryDharaPhoto(orderId, 'customer', lineIndex, p.id, p.uri)}
             />
           </View>
-          {Number(paidAmount || 0) < totals.amount ? (
-            <Text style={{ color: colors.danger, fontSize: 12, marginTop: 4 }}>
-              Due: \u20b9{(totals.amount - Number(paidAmount || 0)).toLocaleString('en-IN')}
-            </Text>
-          ) : null}
         </Card>
 
-        <PrimaryButton title="Delivery save karein" onPress={savePayment} />
-      </ScrollView>
+        {namedSubCustomers.map((sp) => {
+          const bucket = subFarmerTotals(line).find((b) => b.subFarmerId === sp.id) || {
+            pieces: 0,
+            weightKg: 0,
+            avgWeight: 0,
+            rate: Number(sp.rate) > 0 ? Number(sp.rate) : Number(line.rate || 0),
+            weakPieces: Number(sp.weakPieces || 0),
+            weakWeightKg: Number(sp.weakWeightKg || 0),
+            normalAmount: 0,
+            weakAmount: 0,
+            amount: 0,
+          };
+          const readingCount = line.weighings.filter((w) => w.subFarmerId === sp.id).length;
+          const isEditing = editingPartyId === sp.id;
+          const spPhotos = dharaPhotos.filter((p) => p.subFarmerId === sp.id);
+          // A standalone receipt scoped to just THIS group — reuses the
+          // same PDF builder as the main card by handing it a "virtual"
+          // line of its own (only this group's readings, billed at its
+          // own rate/weak tier, no nested sub-parties) instead of
+          // duplicating any PDF-building logic.
+          const virtualLine = {
+            ...line,
+            location: sp.location || line.location,
+            rate: bucket.rate,
+            weighings: line.weighings.filter((w) => w.subFarmerId === sp.id),
+            subFarmers: [],
+            subCustomers: [],
+            weakPieces: bucket.weakPieces,
+            weakWeightKg: bucket.weakWeightKg,
+            weakRate: Number(sp.weakRate || 0),
+            paidAmount: 0,
+          };
+          const virtualTotals = lineTotals(virtualLine);
+          return (
+            <Card key={sp.id}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.xs }}>
+                <Text style={type.h2}>
+                  {sp.name}{` · ${birdTypeLabel(sp.birdType || (line.birdType || order.birdType))}`}
+                </Text>
+                {!isLocked && !isEditing ? (
+                  <View style={{ flexDirection: 'row', gap: spacing.md }}>
+                    <TouchableOpacity
+                      onPress={() => {
+                        setEditingPartyId(sp.id);
+                        setEditName(sp.name);
+                        setEditRate(sp.rate ? String(sp.rate) : '');
+                        setEditBirdType(sp.birdType || (line.birdType || order.birdType) || birdTypes[0]?.key);
+                        setEditWeakPieces(sp.weakPieces ? String(sp.weakPieces) : '');
+                        setEditWeakWeightKg(sp.weakWeightKg ? String(sp.weakWeightKg) : '');
+                        setEditWeakRate(sp.weakRate ? String(sp.weakRate) : '');
+                      }}
+                    >
+                      <Text style={styles.addLink}>{t('btn_edit')}</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity onPress={() => confirmRemoveSubParty(sp)}>
+                      <Text style={[styles.addLink, { color: colors.danger }]}>{t('btn_remove')}</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+              </View>
+
+              {isEditing ? (
+                <View style={{ gap: spacing.xs, marginBottom: spacing.sm }}>
+                  <LabeledInput label={t('field_name')} value={editName} onChangeText={setEditName} />
+                  <LabeledInput
+                    label={t('field_rate')}
+                    value={editRate}
+                    onChangeText={setEditRate}
+                    keyboardType="numeric"
+                    placeholder={t('reading_ratedPartyRateHint')}
+                  />
+                  <Text style={[type.label, { marginTop: spacing.xs }]}>{t('field_birdType')}</Text>
+                  <ChoiceChips
+                    options={birdTypes.map((bt) => bt.label)}
+                    value={birdTypes.find((bt) => bt.key === editBirdType)?.label || editBirdType}
+                    onChange={(label) => setEditBirdType(birdTypes.find((bt) => bt.label === label)?.key || label)}
+                  />
+                  <Text style={[type.label, { marginTop: spacing.xs }]}>{t('section_weakPieces')}</Text>
+                  <View style={{ flexDirection: 'row', gap: spacing.sm }}>
+                    <View style={{ flex: 1 }}>
+                      <LabeledInput label={t('field_pieces')} value={editWeakPieces} onChangeText={setEditWeakPieces} keyboardType="numeric" />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <LabeledInput label={t('field_weakWeightKg')} value={editWeakWeightKg} onChangeText={setEditWeakWeightKg} keyboardType="numeric" />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <LabeledInput label={t('field_weakRate')} value={editWeakRate} onChangeText={setEditWeakRate} keyboardType="numeric" />
+                    </View>
+                  </View>
+                  <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs }}>
+                    <TouchableOpacity
+                      style={styles.addPartyBtn}
+                      onPress={() => {
+                        if (!editName.trim()) return;
+                        updateSubParty(orderId, 'customer', lineIndex, sp.id, {
+                          name: editName,
+                          rate: editRate,
+                          birdType: editBirdType,
+                          weakPieces: editWeakPieces,
+                          weakWeightKg: editWeakWeightKg,
+                          weakRate: editWeakRate,
+                        });
+                        setEditingPartyId(null);
+                      }}
+                    >
+                      <Text style={styles.addPartyBtnText}>{t('btn_save')}</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}
+                      onPress={() => setEditingPartyId(null)}
+                    >
+                      <Text style={{ color: colors.textMuted }}>{t('btn_cancel')}</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              ) : null}
+
+              <TouchableOpacity
+                style={styles.readingsLink}
+                onPress={() => navigation.navigate('AddReading', { orderId, lineIndex, side: 'customer', initialSubFarmerId: sp.id })}
+              >
+                <Text style={type.body}>
+                  {readingCount > 0 ? `${readingCount} ${t('label_readingsCount')}` : t('label_noReadingsYet')}
+                </Text>
+                <Text style={styles.addLink}>{isLocked ? t('btn_view') : t('btn_addReading')}</Text>
+              </TouchableOpacity>
+              <View style={styles.totalsBox}>
+                <Row label={t('label_total')} value={`${bucket.pieces} pc · ${Number(bucket.weightKg || 0).toFixed(3)} kg`} />
+                <Row label={t('field_avgWeight')} value={`${bucket.avgWeight.toFixed(3)} kg`} />
+                {canSeeAmount && bucket.weakAmount > 0 ? (
+                  <>
+                    <Row
+                      label={t('field_freshBird')}
+                      value={`${bucket.pieces - bucket.weakPieces} pc · ${Number(bucket.weightKg - bucket.weakWeightKg || 0).toFixed(3)} kg = ₹${bucket.normalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                    />
+                    <Row
+                      label={t('field_weakPieces')}
+                      value={`${bucket.weakPieces} pc · ${Number(bucket.weakWeightKg || 0).toFixed(3)} kg = ₹${bucket.weakAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                    />
+                  </>
+                ) : null}
+                {canSeeRate ? <Row label={t('field_rate')} value={`₹${bucket.rate}/${line.rateUnit === 'piece' ? 'piece' : 'kg'}`} /> : null}
+                {canSeeAmount ? (
+                  <Row label={t('field_totalAmount')} value={`₹${bucket.amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`} />
+                ) : null}
+              </View>
+
+              {bucket.pieces > 0 ? (
+                <PdfExportRow
+                  buildParams={() => ({
+                    order,
+                    party: { ...customer, name: `${customer?.name} — ${birdTypeLabel(sp.birdType || (line.birdType || order.birdType))}` },
+                    line: virtualLine,
+                    totals: virtualTotals,
+                    side: 'customer',
+                    canSeeRate,
+                    canSeeAmount,
+                  })}
+                />
+              ) : null}
+
+              <View style={{ marginTop: spacing.md }}>
+                <MultiPhotoField
+                  photos={spPhotos}
+                  onPick={() => !isLocked && pickDharaPhoto((uri) => attachDharaPhoto(orderId, 'customer', lineIndex, uri, sp.id))}
+                  onRemove={(photoId) => removeDharaPhoto(orderId, 'customer', lineIndex, photoId)}
+                  onRetry={(p) => retryDharaPhoto(orderId, 'customer', lineIndex, p.id, p.uri)}
+                />
+              </View>
+            </Card>
+          );
+        })}
+
+        {!isLocked ? (
+          !addingParty ? (
+            <TouchableOpacity
+              onPress={() => {
+                setNewPartyRate(String(line.rate || ''));
+                setNewPartyName(customer?.name || '');
+                setAddingParty(true);
+              }}
+            >
+              <Text style={styles.addLink}>{t('reading_addRatedPartyCustomer')}</Text>
+            </TouchableOpacity>
+          ) : (
+            <View style={{ gap: spacing.xs }}>
+              <Text style={type.label}>{t('field_birdType')}</Text>
+              <ChoiceChips
+                options={birdTypes.map((bt) => bt.label)}
+                value={birdTypes.find((bt) => bt.key === newPartyBirdType)?.label || newPartyBirdType}
+                onChange={(label) => setNewPartyBirdType(birdTypes.find((b) => b.label === label)?.key || label)}
+              />
+              <LabeledInput
+                label={t('field_name')}
+                value={newPartyName}
+                onChangeText={setNewPartyName}
+                placeholder={customer?.name}
+              />
+              <LabeledInput
+                label={t('field_rate')}
+                value={newPartyRate}
+                onChangeText={setNewPartyRate}
+                keyboardType="numeric"
+                placeholder={t('reading_ratedPartyRateHint')}
+              />
+              <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs }}>
+                <TouchableOpacity
+                  style={styles.addPartyBtn}
+                  onPress={() => {
+                    addSubParty(orderId, 'customer', lineIndex, {
+                      name: newPartyName.trim() || customer?.name || t('newOrder_mainCustomer'),
+                      rate: newPartyRate,
+                      birdType: newPartyBirdType,
+                    });
+                    setNewPartyName('');
+                    setNewPartyRate('');
+                    setAddingParty(false);
+                  }}
+                >
+                  <Text style={styles.addPartyBtnText}>{t('btn_add')}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}
+                  onPress={() => setAddingParty(false)}
+                >
+                  <Text style={{ color: colors.textMuted }}>{t('btn_cancel')}</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )
+        ) : null}
+
+        {canSeePayment ? (
+          <TouchableOpacity style={styles.paymentSummaryRow} onPress={() => setPaymentModalOpen(true)}>
+            <View>
+              <Text style={type.body}>
+                {Number(paidAmount || 0) > 0
+                  ? `${paymentMode} \u00b7 \u20b9${Number(paidAmount || 0).toFixed(2)}`
+                  : t('btn_addPayment')}
+              </Text>
+              {canSeeAmount && Number(paidAmount || 0) < totals.amount ? (
+                <Text style={{ color: colors.danger, fontSize: 12, marginTop: 2 }}>
+                  {`${t('label_due')}: \u20b9${(totals.amount - Number(paidAmount || 0)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                </Text>
+              ) : null}
+            </View>
+            <Text style={styles.addLink}>{isLocked ? t('btn_view') : t('btn_edit')}</Text>
+          </TouchableOpacity>
+        ) : null}
+
+        <Modal visible={paymentModalOpen} animationType="slide" transparent onRequestClose={() => setPaymentModalOpen(false)}>
+          <View style={styles.modalBackdrop}>
+            <View style={styles.modalCard}>
+              <View style={styles.modalHeader}>
+                <Text style={type.h2}>{t('section_customerPayment')}</Text>
+                <TouchableOpacity onPress={() => setPaymentModalOpen(false)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                  <Text style={{ fontSize: 18, fontWeight: '700', color: colors.textMuted }}>{'✕'}</Text>
+                </TouchableOpacity>
+              </View>
+              {!isLocked ? (
+                <>
+                  <Text style={[type.label, { marginBottom: 6 }]}>{t('field_paymentMode')}</Text>
+                  <ChoiceChips
+                    options={['Cash', 'Online', 'Cheque', t('btn_fullPaid')]}
+                    value={paymentMode}
+                    onChange={(v) => {
+                      if (v === t('btn_fullPaid')) {
+                        setPaidAmount(String(totals.amount));
+                        if (!paymentMode) setPaymentMode('Cash');
+                      } else {
+                        setPaymentMode(v);
+                      }
+                    }}
+                  />
+                  <View style={{ marginTop: spacing.sm }}>
+                    <LabeledInput
+                      label={t('field_paidReceived')}
+                      value={paidAmount}
+                      onChangeText={setPaidAmount}
+                      keyboardType="numeric"
+                    />
+                  </View>
+                  <LabeledInput
+                    label={t('field_paymentNote')}
+                    value={paymentNote}
+                    onChangeText={setPaymentNote}
+                    placeholder={t('field_paymentNoteHint')}
+                  />
+                  {canSeeAmount && Number(paidAmount || 0) < totals.amount ? (
+                    <Text style={{ color: colors.danger, fontSize: 12, marginTop: 4 }}>
+                      {`${t('label_due')}: \u20b9${(totals.amount - Number(paidAmount || 0)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                    </Text>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <Text style={type.body}>
+                    {`${paymentMode} \u00b7 \u20b9${Number(paidAmount || 0).toFixed(2)}`}
+                  </Text>
+                  {paymentNote ? (
+                    <Text style={[type.small, { color: colors.textMuted, marginTop: 2 }]}>{paymentNote}</Text>
+                  ) : null}
+                </>
+              )}
+              <TouchableOpacity style={styles.modalDoneBtn} onPress={() => setPaymentModalOpen(false)}>
+                <Text style={styles.addPartyBtnText}>{t('btn_done')}</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </Modal>
+
+        {!isLocked ? <PrimaryButton title={t('btn_saveDelivery')} onPress={savePayment} /> : null}
+      </KeyboardAwareScrollView>
     </SafeAreaView>
   );
 }
@@ -136,14 +635,8 @@ function Row({ label, value }) {
 }
 
 const styles = StyleSheet.create({
-  readingRow: {
-    flexDirection: 'row',
-    gap: spacing.md,
-    paddingVertical: 6,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-  },
-  addLink: { color: colors.accent, fontSize: 13, marginTop: 6, fontWeight: '600' },
+  addLink: { color: colors.accent, fontSize: 13, fontWeight: '600' },
+  readingsLink: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6 },
   totalsBox: {
     backgroundColor: colors.successBg,
     borderRadius: 8,
@@ -152,4 +645,36 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   rowBetween: { flexDirection: 'row', justifyContent: 'space-between' },
+  addPartyBtn: { flex: 1, backgroundColor: colors.accent, borderRadius: 8, paddingVertical: 10, alignItems: 'center' },
+  addPartyBtnText: { color: '#fff', fontWeight: '700', fontSize: 14 },
+  paymentSummaryRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 10,
+    padding: spacing.md,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.4)',
+    justifyContent: 'center',
+    padding: spacing.lg,
+  },
+  modalCard: {
+    backgroundColor: colors.card,
+    borderRadius: 12,
+    padding: spacing.lg,
+  },
+  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.sm },
+  modalDoneBtn: {
+    alignSelf: 'stretch',
+    backgroundColor: colors.accent,
+    borderRadius: 8,
+    paddingVertical: 10,
+    alignItems: 'center',
+    marginTop: spacing.md,
+  },
 });

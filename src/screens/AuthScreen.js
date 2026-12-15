@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, StyleSheet } from 'react-native';
+import { View, Text, Image, ScrollView, TouchableOpacity, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useApp } from '../context/AppContext';
 import { Card, PrimaryButton, LabeledInput } from '../components/UI';
-import { colors, spacing, type } from '../theme';
+import { colors, spacing, type, radius } from '../theme';
+import { getAppVersion } from '../utils/version';
 
 // Prototype-only auth: trader account + staff mobile/password are stored
 // on-device (SQLite), there is no server/verification yet. One
@@ -13,8 +14,8 @@ import { colors, spacing, type } from '../theme';
 // itself off that. Staff never sign up here — only the trader creates a
 // staff account (Manage Staff screen) and shares the password with them.
 export default function AuthScreen() {
-  const { traderAccount, signupTrader, login, t } = useApp();
-  const [mode, setMode] = useState(traderAccount ? 'login' : 'signup');
+  const { signupTrader, login, t } = useApp();
+  const [mode, setMode] = useState('login');
   const [name, setName] = useState('');
   const [mobile, setMobile] = useState('');
   const [password, setPassword] = useState('');
@@ -45,8 +46,9 @@ export default function AuthScreen() {
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }} edges={['top']}>
       <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.scroll}>
-        <Text style={[type.h1, { marginBottom: spacing.xs }]}>{t('appName')}</Text>
-        <Text style={[type.body, { color: colors.textSecondary, marginBottom: spacing.md }]}>
+        <Image source={require('../../assets/icon.png')} style={styles.logo} />
+        <Text style={[type.h1, { textAlign: 'center', marginBottom: spacing.xs }]}>{t('appName')}</Text>
+        <Text style={[type.body, { color: colors.textSecondary, textAlign: 'center', marginBottom: spacing.md }]}>
           {mode === 'signup' ? t('auth_traderSignup') : t('auth_loginTitle')}
         </Text>
 
@@ -113,6 +115,12 @@ export default function AuthScreen() {
             decide kar lega.
           </Text>
         ) : null}
+
+        {getAppVersion() ? (
+          <Text style={{ textAlign: 'center', marginTop: spacing.lg, color: colors.textMuted, fontSize: 11 }}>
+            {`v${getAppVersion()}`}
+          </Text>
+        ) : null}
       </ScrollView>
     </SafeAreaView>
   );
@@ -120,6 +128,13 @@ export default function AuthScreen() {
 
 const styles = StyleSheet.create({
   scroll: { padding: spacing.lg, flexGrow: 1, justifyContent: 'center' },
+  logo: {
+    width: 84,
+    height: 84,
+    borderRadius: radius.lg,
+    alignSelf: 'center',
+    marginBottom: spacing.md,
+  },
   error: { color: colors.danger, fontSize: 12, marginTop: spacing.xs },
   switchText: { color: colors.accent, textAlign: 'center', fontWeight: '600', fontSize: 13 },
 });

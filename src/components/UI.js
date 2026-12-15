@@ -1,12 +1,18 @@
-import React, { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, Modal, FlatList, Platform } from 'react-native';
+import React, { useState, forwardRef } from 'react';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, Modal, FlatList, Platform, Image, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { DrawerActions, useNavigation } from '@react-navigation/native';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { colors, spacing, radius, type } from '../theme';
+import { useApp } from '../context/AppContext';
+import { generatePartyPdf, previewPartyPdf, sharePartyPdf, downloadPartyPdf } from '../utils/orderPdf';
 
-export function Card({ children, style }) {
-  return <View style={[styles.card, style]}>{children}</View>;
+export function Card({ children, style, onLayout }) {
+  return (
+    <View style={[styles.card, style]} onLayout={onLayout}>
+      {children}
+    </View>
+  );
 }
 
 // Opens the side drawer menu regardless of how deep this screen is
@@ -19,6 +25,7 @@ export function ScreenHeader({ title, right }) {
         <TouchableOpacity
           onPress={() => navigation.dispatch(DrawerActions.openDrawer())}
           hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          style={styles.menuButton}
         >
           <Text style={styles.menuIcon}>{'☰'}</Text>
         </TouchableOpacity>
@@ -34,32 +41,43 @@ export function PrimaryButton({ title, onPress, disabled }) {
     <TouchableOpacity
       onPress={onPress}
       disabled={disabled}
-      style={[styles.primaryBtn, disabled && { opacity: 0.5 }]}
+      activeOpacity={0.85}
+      style={[styles.primaryBtn, disabled && { opacity: 0.5, shadowOpacity: 0, elevation: 0 }]}
     >
       <Text style={styles.primaryBtnText}>{title}</Text>
     </TouchableOpacity>
   );
 }
 
-export function LabeledInput({ label, value, onChangeText, keyboardType, placeholder }) {
+export const LabeledInput = forwardRef(function LabeledInput(
+  { label, value, onChangeText, keyboardType, placeholder, onSubmitEditing, returnKeyType, onFocus },
+  ref
+) {
   return (
     <View style={{ marginBottom: spacing.sm }}>
       <Text style={styles.label}>{label}</Text>
       <TextInput
+        ref={ref}
         value={value}
         onChangeText={onChangeText}
         keyboardType={keyboardType || 'default'}
         placeholder={placeholder}
         placeholderTextColor={colors.textMuted}
+        onSubmitEditing={onSubmitEditing}
+        returnKeyType={returnKeyType}
+        onFocus={onFocus}
         style={styles.input}
       />
     </View>
   );
-}
+});
 
 // Compact "tap to pick from a searchable list" dropdown — used for things
-// like the State field where a plain text input invites typos.
-export function SelectDropdown({ label, value, options, onChange, placeholder }) {
+// like the State field where a plain text input invites typos. `onAddNew`
+// is optional — when given, an "+ Add new" row appears in the list (and
+// as the empty-state action) for pickers where the option the trader
+// needs might not exist yet (e.g. a customer).
+export function SelectDropdown({ label, value, options, onChange, placeholder, onAddNew, addNewLabel }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
   const filtered = options.filter((o) => o.toLowerCase().includes(search.toLowerCase()));
@@ -107,6 +125,22 @@ export function SelectDropdown({ label, value, options, onChange, placeholder })
                 Koi match nahi mila.
               </Text>
             }
+            ListFooterComponent={
+              onAddNew ? (
+                <TouchableOpacity
+                  style={{ marginTop: spacing.md }}
+                  onPress={() => {
+                    setSearch('');
+                    setOpen(false);
+                    onAddNew();
+                  }}
+                >
+                  <Text style={{ color: colors.accent, fontSize: 14, fontWeight: '600' }}>
+                    {addNewLabel || '+ Naya add karein'}
+                  </Text>
+                </TouchableOpacity>
+              ) : null
+            }
           />
         </SafeAreaView>
       </Modal>
@@ -121,14 +155,21 @@ function toIsoDate(d) {
 
 // Native calendar date picker — `value`/onChange use 'YYYY-MM-DD' strings
 // (matching how dates are stored everywhere else in this app).
-export function DateField({ label, value, onChange, placeholder }) {
+// `disabled` greys it out and blocks opening (e.g. "to" date before a
+// "from" date is picked). `minimumDate` is a 'YYYY-MM-DD' string that
+// blocks picking anything earlier (e.g. "to" can't be before "from").
+export function DateField({ label, value, onChange, placeholder, disabled, minimumDate }) {
   const [show, setShow] = useState(false);
   const dateValue = value ? new Date(`${value}T00:00:00`) : new Date();
 
   return (
     <View style={{ marginBottom: spacing.sm }}>
       <Text style={styles.label}>{label}</Text>
-      <TouchableOpacity style={[styles.input, styles.selectTrigger]} onPress={() => setShow(true)}>
+      <TouchableOpacity
+        style={[styles.input, styles.selectTrigger, disabled && { opacity: 0.5 }]}
+        onPress={() => !disabled && setShow(true)}
+        disabled={disabled}
+      >
         <Text style={{ flex: 1, fontSize: 14, color: value ? colors.text : colors.textMuted }}>
           {value || placeholder || 'Date select karein'}
         </Text>
@@ -139,6 +180,7 @@ export function DateField({ label, value, onChange, placeholder }) {
         <DateTimePicker
           value={dateValue}
           mode="date"
+          minimumDate={minimumDate ? new Date(`${minimumDate}T00:00:00`) : undefined}
           display={Platform.OS === 'ios' ? 'inline' : 'default'}
           onChange={(event, selectedDate) => {
             setShow(false);
@@ -177,10 +219,13 @@ export function ChoiceChips({ options, value, onChange }) {
             onPress={() => onChange(opt)}
             style={[
               styles.chip,
-              { backgroundColor: active ? colors.text : colors.card, borderColor: colors.border },
+              {
+                backgroundColor: active ? colors.accent : colors.card,
+                borderColor: active ? colors.accent : colors.border,
+              },
             ]}
           >
-            <Text style={{ fontSize: 12, color: active ? colors.card : colors.textSecondary }}>
+            <Text style={{ fontSize: 12, fontWeight: active ? '700' : '400', color: active ? '#fff' : colors.textSecondary }}>
               {opt}
             </Text>
           </TouchableOpacity>
@@ -190,9 +235,9 @@ export function ChoiceChips({ options, value, onChange }) {
   );
 }
 
-export function StatBox({ label, value, valueColor, compact }) {
+export function StatBox({ label, value, valueColor, compact, style }) {
   return (
-    <View style={[styles.statBox, compact && styles.statBoxCompact]}>
+    <View style={[styles.statBox, compact && styles.statBoxCompact, style]}>
       <Text
         style={[styles.label, { textAlign: 'center', marginBottom: 2 }, compact && { fontSize: 10 }]}
         numberOfLines={1}
@@ -214,6 +259,212 @@ export function StatBox({ label, value, valueColor, compact }) {
   );
 }
 
+// Lets staff attach a photo of the handwritten "dhaar" (weighing tally
+// paper) instead of re-typing every scale reading — one final
+// pieces+weight entry plus this photo as proof. `uploaded` is false
+// while the photo is still a local-only uri waiting to sync.
+export function DharaPhotoField({ uri, uploaded, onPick, onRetry, label }) {
+  const { t } = useApp();
+  const [viewerOpen, setViewerOpen] = useState(false);
+  return (
+    <View>
+      <Text style={[type.label, { marginBottom: spacing.xs }]}>{label || t('field_dharaPhoto')}</Text>
+      {uri ? (
+        <View>
+          <TouchableOpacity onPress={() => setViewerOpen(true)} activeOpacity={0.8}>
+            <Image source={{ uri }} style={styles.dharaPhoto} resizeMode="cover" />
+          </TouchableOpacity>
+          {!uploaded ? (
+            <TouchableOpacity onPress={onRetry} style={{ marginTop: 6 }}>
+              <Text style={{ color: colors.accent, fontSize: 12, fontWeight: '600' }}>
+                {t('note_uploadPending')}
+              </Text>
+            </TouchableOpacity>
+          ) : null}
+
+          <Modal visible={viewerOpen} animationType="fade" transparent onRequestClose={() => setViewerOpen(false)}>
+            <View style={styles.photoViewerBackdrop}>
+              <TouchableOpacity
+                style={styles.photoViewerClose}
+                onPress={() => setViewerOpen(false)}
+                hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+              >
+                <Text style={{ color: '#fff', fontSize: 22, fontWeight: '700' }}>{'✕'}</Text>
+              </TouchableOpacity>
+              <Image source={{ uri }} style={styles.photoViewerImage} resizeMode="contain" />
+            </View>
+          </Modal>
+        </View>
+      ) : null}
+      <TouchableOpacity onPress={onPick} style={{ marginTop: uri ? 8 : 0 }}>
+        <Text style={{ color: colors.accent, fontSize: 13, fontWeight: '600' }}>
+          {uri ? t('btn_changePhoto') : t('btn_addPhoto')}
+        </Text>
+      </TouchableOpacity>
+    </View>
+  );
+}
+
+// Same dhaar-photo idea as DharaPhotoField, but for more than one shot —
+// a single dhaar sheet often needs several photos (front/back, multiple
+// pages, or just a blurry retake) to be fully readable. `photos` is
+// [{id, uri, uploaded}]; `onRetry` is called with the whole photo object
+// so the caller can re-read its own uri.
+export function MultiPhotoField({ photos, onPick, onRemove, onRetry, label }) {
+  const { t } = useApp();
+  const [viewerUri, setViewerUri] = useState(null);
+  return (
+    <View>
+      <Text style={[type.label, { marginBottom: spacing.xs }]}>{label || t('field_dharaPhoto')}</Text>
+      {photos.length > 0 ? (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginBottom: spacing.sm }}>
+          {photos.map((p) => (
+            <View key={p.id} style={{ width: 92 }}>
+              <View style={{ position: 'relative' }}>
+                <TouchableOpacity onPress={() => setViewerUri(p.uri)} activeOpacity={0.8}>
+                  <Image source={{ uri: p.uri }} style={styles.multiPhotoThumb} resizeMode="cover" />
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => onRemove(p.id)} style={styles.multiPhotoRemove}>
+                  <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>{'✕'}</Text>
+                </TouchableOpacity>
+              </View>
+              {!p.uploaded ? (
+                <TouchableOpacity onPress={() => onRetry(p)} style={{ marginTop: 4 }}>
+                  <Text style={{ color: colors.accent, fontSize: 10, fontWeight: '600' }}>
+                    {t('note_uploadPending')}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          ))}
+        </View>
+      ) : null}
+      <TouchableOpacity onPress={onPick}>
+        <Text style={{ color: colors.accent, fontSize: 13, fontWeight: '600' }}>{`+ ${t('btn_addPhoto')}`}</Text>
+      </TouchableOpacity>
+
+      <Modal visible={!!viewerUri} animationType="fade" transparent onRequestClose={() => setViewerUri(null)}>
+        <View style={styles.photoViewerBackdrop}>
+          <TouchableOpacity
+            style={styles.photoViewerClose}
+            onPress={() => setViewerUri(null)}
+            hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+          >
+            <Text style={{ color: '#fff', fontSize: 22, fontWeight: '700' }}>{'✕'}</Text>
+          </TouchableOpacity>
+          {viewerUri ? <Image source={{ uri: viewerUri }} style={styles.photoViewerImage} resizeMode="contain" /> : null}
+        </View>
+      </Modal>
+    </View>
+  );
+}
+
+// Export → Share/Download flow for a PDF (party receipt on Loading/
+// Delivery weighing screens, or a farmer/customer ledger on Party
+// History). Share and Download start disabled — they only turn on once
+// Export has actually produced a file, so there's never a stale/wrong
+// PDF being shared. `buildParams` is called fresh on each Export tap so
+// the PDF always reflects the latest data. `generateFn` defaults to the
+// per-order receipt builder; pass generateLedgerPdf for a ledger export.
+export function PdfExportRow({ buildParams, generateFn }) {
+  const { t } = useApp();
+  const [exporting, setExporting] = useState(false);
+  const [working, setWorking] = useState(null); // 'share' | 'download' | null
+  const [file, setFile] = useState(null); // { uri, filename }
+
+  const handleExport = async () => {
+    setExporting(true);
+    setFile(null);
+    try {
+      const result = await (generateFn || generatePartyPdf)(buildParams());
+      setFile(result);
+    } catch (e) {
+      Alert.alert('Export nahi ho paya', e.message || 'Dobara try karein');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handlePreview = async () => {
+    setWorking('preview');
+    try {
+      await previewPartyPdf(file.uri);
+    } catch (e) {
+      Alert.alert('Preview nahi ho paya', e.message || 'Dobara try karein');
+    } finally {
+      setWorking(null);
+    }
+  };
+
+  const handleShare = async () => {
+    setWorking('share');
+    try {
+      await sharePartyPdf(file.uri, file.filename);
+    } catch (e) {
+      Alert.alert('Share nahi ho paya', e.message || 'Dobara try karein');
+    } finally {
+      setWorking(null);
+    }
+  };
+
+  const handleDownload = async () => {
+    setWorking('download');
+    try {
+      await downloadPartyPdf(file.uri, file.filename);
+      Alert.alert(t('pdf_downloaded'), null, [
+        { text: t('pdf_view'), onPress: handlePreview },
+        { text: 'OK', style: 'cancel' },
+      ]);
+    } catch (e) {
+      Alert.alert('Download nahi ho paya', e.message || 'Dobara try karein');
+    } finally {
+      setWorking(null);
+    }
+  };
+
+  return (
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.sm }}>
+      <TouchableOpacity
+        onPress={handleExport}
+        disabled={exporting}
+        style={[styles.pdfBtn, { opacity: exporting ? 0.5 : 1 }]}
+      >
+        <Text style={styles.pdfBtnText}>{exporting ? t('pdf_exporting') : t('pdf_export')}</Text>
+      </TouchableOpacity>
+      <TouchableOpacity
+        onPress={handlePreview}
+        disabled={!file || !!working}
+        style={[styles.pdfBtn, { opacity: !file || !!working ? 0.4 : 1 }]}
+      >
+        <Text style={styles.pdfBtnText}>{t('pdf_preview')}</Text>
+      </TouchableOpacity>
+      <TouchableOpacity
+        onPress={handleShare}
+        disabled={!file || !!working}
+        style={[styles.pdfBtn, { opacity: !file || !!working ? 0.4 : 1 }]}
+      >
+        <Text style={styles.pdfBtnText}>{t('pdf_share')}</Text>
+      </TouchableOpacity>
+      <TouchableOpacity
+        onPress={handleDownload}
+        disabled={!file || !!working}
+        style={[styles.pdfBtn, { opacity: !file || !!working ? 0.4 : 1 }]}
+      >
+        <Text style={styles.pdfBtnText}>{t('pdf_download')}</Text>
+      </TouchableOpacity>
+    </View>
+  );
+}
+
+export function EmptyState({ icon, text }) {
+  return (
+    <View style={styles.emptyState}>
+      <Text style={styles.emptyIcon}>{icon || '📋'}</Text>
+      <Text style={styles.emptyText}>{text}</Text>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   screenHeader: {
     flexDirection: 'row',
@@ -223,21 +474,39 @@ const styles = StyleSheet.create({
     paddingTop: spacing.md,
     paddingBottom: spacing.sm,
   },
-  menuIcon: { fontSize: 20, color: colors.text },
+  menuButton: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: colors.accentBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  menuIcon: { fontSize: 16, color: colors.accent },
   card: {
     backgroundColor: colors.card,
     borderRadius: radius.lg,
     borderWidth: 1,
     borderColor: colors.border,
     padding: spacing.lg,
+    shadowColor: '#000',
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
   },
   primaryBtn: {
-    backgroundColor: colors.text,
-    borderRadius: radius.sm,
-    paddingVertical: 12,
+    backgroundColor: colors.accent,
+    borderRadius: radius.md,
+    paddingVertical: 14,
     alignItems: 'center',
+    shadowColor: colors.accent,
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 3,
   },
-  primaryBtnText: { color: '#fff', fontWeight: '600', fontSize: 14 },
+  primaryBtnText: { color: '#fff', fontWeight: '700', fontSize: 15 },
   label: { fontSize: 12, color: colors.textMuted, marginBottom: 4 },
   input: {
     borderWidth: 1,
@@ -283,10 +552,58 @@ const styles = StyleSheet.create({
   },
   statBox: {
     flex: 1,
-    backgroundColor: colors.bg,
+    backgroundColor: colors.card,
     borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderLeftWidth: 3,
+    borderLeftColor: colors.accent,
     padding: 10,
   },
   statBoxCompact: { paddingHorizontal: 4, paddingVertical: 8 },
   statValue: { fontSize: 16, fontWeight: '600', color: colors.text, marginTop: 2 },
+  dharaPhoto: { width: '100%', height: 160, borderRadius: radius.md, backgroundColor: colors.bg },
+  multiPhotoThumb: { width: 92, height: 92, borderRadius: radius.sm, backgroundColor: colors.bg },
+  multiPhotoRemove: {
+    position: 'absolute',
+    top: -6,
+    right: -6,
+    backgroundColor: colors.danger,
+    borderRadius: 10,
+    width: 20,
+    height: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  photoViewerBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.9)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  photoViewerImage: { width: '100%', height: '80%' },
+  photoViewerClose: {
+    position: 'absolute',
+    top: 48,
+    right: 20,
+    zIndex: 1,
+    backgroundColor: 'rgba(255,255,255,0.15)',
+    borderRadius: 20,
+    width: 40,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pdfBtn: {
+    flexGrow: 1,
+    minWidth: 76,
+    backgroundColor: colors.accentBg,
+    borderRadius: radius.sm,
+    paddingVertical: 10,
+    alignItems: 'center',
+  },
+  pdfBtnText: { color: colors.accent, fontSize: 12, fontWeight: '700' },
+  emptyState: { alignItems: 'center', paddingVertical: spacing.xl * 2, paddingHorizontal: spacing.xl },
+  emptyIcon: { fontSize: 40, marginBottom: spacing.sm },
+  emptyText: { fontSize: 14, color: colors.textMuted, textAlign: 'center', lineHeight: 20 },
 });

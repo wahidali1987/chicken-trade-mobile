@@ -5,8 +5,8 @@ import { useApp } from '../context/AppContext';
 import { Card, PrimaryButton, StatBox, ScreenHeader } from '../components/UI';
 import { colors, spacing, type } from '../theme';
 
-function formatTime(ts) {
-  if (!ts) return 'Kabhi nahi';
+function formatTime(ts, neverLabel) {
+  if (!ts) return neverLabel;
   return new Date(ts).toLocaleString('en-IN');
 }
 
@@ -28,20 +28,19 @@ export default function SyncScreen() {
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }} edges={['top']}>
       <ScreenHeader title={t('sync_title')} />
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: spacing.lg, gap: spacing.md, paddingBottom: spacing.xl }}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: spacing.lg, gap: spacing.md, paddingBottom: spacing.xl * 2 }}>
         <Card>
           <Text style={[type.body, { color: isOnline ? colors.success : colors.danger, fontWeight: '600' }]}>
-            {isOnline ? 'Online' : 'Offline'}
+            {isOnline ? t('status_online') : t('status_offline')}
           </Text>
           <Text style={[type.small, { marginTop: spacing.xs }]}>
-            Sab kuch pehle isi phone pe save hota hai, phir jab internet ho tab automatically Supabase
-            pe sync ho jata hai. Neeche button se turant sync bhi kar sakte hain.
+            {t('sync_description')}
           </Text>
         </Card>
 
         <View style={{ flexDirection: 'row', gap: spacing.sm }}>
           <StatBox label={t('sync_pending')} value={String(pendingCount)} />
-          <StatBox label={t('sync_lastSync')} value={formatTime(lastSyncedAt)} />
+          <StatBox label={t('sync_lastSync')} value={formatTime(lastSyncedAt, t('sync_never'))} />
         </View>
 
         <PrimaryButton
@@ -51,7 +50,7 @@ export default function SyncScreen() {
         />
         {!isOnline ? (
           <Text style={[type.small, { textAlign: 'center', color: colors.textMuted }]}>
-            Internet aane pe ye khud-ba-khud sync ho jayega.
+            {t('sync_autoNote')}
           </Text>
         ) : null}
       </ScrollView>

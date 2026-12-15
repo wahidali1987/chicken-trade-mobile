@@ -1,10 +1,11 @@
 {
   "expo": {
-    "name": "Chicken Trade",
+    "name": "Poultry Trade",
     "slug": "chicken-trade-app",
-    "version": "1.0.0",
+    "version": "1.0.16",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
+    "icon": "./assets/icon.png",
     "assetBundlePatterns": [
       "**/*"
     ],
@@ -14,8 +15,12 @@
     "android": {
       "package": "com.chickentrade.app",
       "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#FAF8F3"
-      }
+      },
+      "permissions": [
+        "android.permission.RECORD_AUDIO"
+      ]
     },
     "web": {
       "bundler": "metro"
@@ -25,16 +30,37 @@
       [
         "expo-splash-screen",
         {
+          "image": "./assets/splash-icon.png",
           "backgroundColor": "#FAF8F3"
         }
       ],
       "expo-sqlite",
-      "@react-native-community/datetimepicker"
+      "@react-native-community/datetimepicker",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Dhaar ki photo select karne ke liye gallery access chahiye.",
+          "cameraPermission": "Dhaar ki photo khichne ke liye camera access chahiye."
+        }
+      ],
+      "expo-sharing",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "App lock ke liye Face ID use karne ki ijazat chahiye."
+        }
+      ]
     ],
     "extra": {
       "eas": {
         "projectId": "2f243d72-b4e0-48e9-abc4-cddc57dad73d"
+      },
+      "_previousEas": {
+        "_note": "The wahidali19871 account/project used for a while, kept here for reference — not read by Expo/EAS. To switch back to it: copy projectId into extra.eas.projectId above and owner below, then `eas login` as that account.",
+        "owner": "wahidali19871",
+        "projectId": "4d045cfb-0890-406c-9213-f4f4feb07d1d"
       }
-    }
+    },
+    "owner": "wahidali1987"
   }
 }
