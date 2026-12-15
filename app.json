@@ -1,0 +1,40 @@
+{
+  "expo": {
+    "name": "Chicken Trade",
+    "slug": "chicken-trade-app",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "com.chickentrade.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#FAF8F3"
+      }
+    },
+    "web": {
+      "bundler": "metro"
+    },
+    "plugins": [
+      "expo-status-bar",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#FAF8F3"
+        }
+      ],
+      "expo-sqlite",
+      "@react-native-community/datetimepicker"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "2f243d72-b4e0-48e9-abc4-cddc57dad73d"
+      }
+    }
+  }
+}
