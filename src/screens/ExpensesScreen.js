@@ -18,14 +18,20 @@ function formatDateTime(ms) {
 
 export default function ExpensesScreen({ route }) {
   const { orderId } = route.params;
-  const { orders, addExpense, removeExpense, isReadOnly, t } = useApp();
+  const { orders, staff, addExpense, removeExpense, isReadOnly, t } = useApp();
   const order = orders.find((o) => o.id === orderId);
   const isLocked = order.status === 'settled' || isReadOnly;
+  // A "Staff" expense is money actually handed to one specific staff
+  // member on this trip — only ever one of the people assigned to it, not
+  // the whole staff list.
+  const assignedStaff = staff.filter((s) => (order.staffIds || []).includes(s.id));
+  const staffName = (id) => staff.find((s) => s.id === id)?.name || '?';
 
   const [type_, setType_] = useState('Diesel');
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
   const [quantity, setQuantity] = useState('');
+  const [staffId, setStaffId] = useState(assignedStaff[0]?.id || null);
 
   const total = order.expenses.reduce((s, e) => s + Number(e.amount || 0), 0);
   const byType = {};
@@ -52,11 +58,16 @@ export default function ExpensesScreen({ route }) {
       Alert.alert('Amount daalein');
       return;
     }
+    if (type_ === 'Staff' && !staffId) {
+      Alert.alert('Staff select karein');
+      return;
+    }
     addExpense(orderId, {
       type: type_,
       amount: Number(amount),
       note,
       quantity: type_ === 'Diesel' && quantity ? Number(quantity) : undefined,
+      staffId: type_ === 'Staff' ? staffId : undefined,
     });
     setAmount('');
     setNote('');
@@ -99,6 +110,22 @@ export default function ExpensesScreen({ route }) {
                   keyboardType="numeric"
                 />
               ) : null}
+              {type_ === 'Staff' ? (
+                assignedStaff.length > 0 ? (
+                  <View style={{ marginBottom: spacing.sm }}>
+                    <Text style={[type.label, { marginBottom: 6 }]}>{t('field_staffMember')}</Text>
+                    <ChoiceChips
+                      options={assignedStaff.map((s) => s.name)}
+                      value={staffName(staffId)}
+                      onChange={(v) => setStaffId(assignedStaff.find((s) => s.name === v)?.id)}
+                    />
+                  </View>
+                ) : (
+                  <Text style={{ fontSize: 12, color: colors.textMuted, marginBottom: spacing.sm }}>
+                    {t('note_noStaffAssigned')}
+                  </Text>
+                )
+              ) : null}
               <LabeledInput
                 label={t('field_noteOptional')}
                 value={note}
@@ -134,7 +161,11 @@ export default function ExpensesScreen({ route }) {
                   <View key={e.id} style={styles.expenseRow}>
                     <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                       <Text style={[type.body, { flex: 1, paddingRight: spacing.sm }]}>
-                        {e.quantity ? `${e.quantity} L${e.note ? ` \u2014 ${e.note}` : ''}` : e.note || '\u2014'}
+                        {e.staffId
+                          ? `${staffName(e.staffId)}${e.note ? ` \u2014 ${e.note}` : ''}`
+                          : e.quantity
+                            ? `${e.quantity} L${e.note ? ` \u2014 ${e.note}` : ''}`
+                            : e.note || '\u2014'}
                       </Text>
                       <Text style={type.body}>{'\u20b9'}{Number(e.amount || 0).toFixed(2)}</Text>
                     </View>

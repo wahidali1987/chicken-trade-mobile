@@ -84,6 +84,18 @@ export function initLocalDb() {
   // offline/sync.js.
   ensureColumn('farmers', 'deleted_payment_ids', 'TEXT');
   ensureColumn('customers', 'deleted_payment_ids', 'TEXT');
+  // Daily-wage ('roz') vs monthly-salary staff — `pay_rate` is per-day for
+  // the former, per-month for the latter. `earnings` is what they've
+  // worked/are owed (one entry per day-batch or per month); `payments` is
+  // money actually handed over, which can happen any time (mid-month
+  // advances), not just at settlement — same shape/tombstone pattern as
+  // farmer/customer payments above.
+  ensureColumn('staff', 'pay_type', "TEXT NOT NULL DEFAULT 'monthly'");
+  ensureColumn('staff', 'pay_rate', 'REAL');
+  ensureColumn('staff', 'earnings', 'TEXT');
+  ensureColumn('staff', 'payments', 'TEXT');
+  ensureColumn('staff', 'deleted_earning_ids', 'TEXT');
+  ensureColumn('staff', 'deleted_payment_ids', 'TEXT');
 }
 
 // Wipes the cache on logout so the next trader/staff to log in on this
@@ -146,6 +158,12 @@ function rowToStaff(r) {
     mobile: r.mobile || '',
     role: r.role,
     active: !!r.active,
+    payType: r.pay_type || 'monthly',
+    rate: Number(r.pay_rate) || 0,
+    earnings: parsePayments(r.earnings),
+    payments: parsePayments(r.payments),
+    deletedEarningIds: parsePayments(r.deleted_earning_ids),
+    deletedPaymentIds: parsePayments(r.deleted_payment_ids),
   };
 }
 
@@ -217,10 +235,26 @@ export function localUpdateCustomer(id, patch) {
 // online-only create-staff edge function, never queued offline) ----
 export function localUpsertStaff(s) {
   db.runSync(
-    `INSERT INTO staff (id, name, mobile, role, active, pending_op, updated_at) VALUES (?, ?, ?, ?, ?, NULL, ?)
-     ON CONFLICT(id) DO UPDATE SET name=excluded.name, mobile=excluded.mobile, role=excluded.role, active=excluded.active, updated_at=excluded.updated_at
+    `INSERT INTO staff (id, name, mobile, role, active, pay_type, pay_rate, earnings, payments, deleted_earning_ids, deleted_payment_ids, pending_op, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+     ON CONFLICT(id) DO UPDATE SET name=excluded.name, mobile=excluded.mobile, role=excluded.role, active=excluded.active,
+       pay_type=excluded.pay_type, pay_rate=excluded.pay_rate, earnings=excluded.earnings, payments=excluded.payments,
+       deleted_earning_ids=excluded.deleted_earning_ids, deleted_payment_ids=excluded.deleted_payment_ids, updated_at=excluded.updated_at
      WHERE staff.pending_op IS NULL`,
-    [s.id, s.name, s.mobile || '', s.role, s.active === false ? 0 : 1, Date.now()]
+    [
+      s.id,
+      s.name,
+      s.mobile || '',
+      s.role,
+      s.active === false ? 0 : 1,
+      s.payType || 'monthly',
+      s.rate || 0,
+      JSON.stringify(s.earnings || []),
+      JSON.stringify(s.payments || []),
+      JSON.stringify(s.deletedEarningIds || []),
+      JSON.stringify(s.deletedPaymentIds || []),
+      Date.now(),
+    ]
   );
 }
 
@@ -229,8 +263,22 @@ export function localUpdateStaff(id, patch) {
   if (!current) return;
   const next = { ...rowToStaff(current), ...patch };
   db.runSync(
-    `UPDATE staff SET name=?, mobile=?, role=?, active=?, pending_op = COALESCE(pending_op, 'update'), updated_at=? WHERE id=?`,
-    [next.name, next.mobile, next.role, next.active ? 1 : 0, Date.now(), id]
+    `UPDATE staff SET name=?, mobile=?, role=?, active=?, pay_type=?, pay_rate=?, earnings=?, payments=?, deleted_earning_ids=?, deleted_payment_ids=?,
+     pending_op = COALESCE(pending_op, 'update'), updated_at=? WHERE id=?`,
+    [
+      next.name,
+      next.mobile,
+      next.role,
+      next.active ? 1 : 0,
+      next.payType || 'monthly',
+      next.rate || 0,
+      JSON.stringify(next.earnings || []),
+      JSON.stringify(next.payments || []),
+      JSON.stringify(next.deletedEarningIds || []),
+      JSON.stringify(next.deletedPaymentIds || []),
+      Date.now(),
+      id,
+    ]
   );
 }
 
@@ -298,6 +346,27 @@ export function mergePulledCustomers(rows) {
       [c.id, c.name, c.mobile || '', c.address || '', c.district || '', c.state || '', c.pincode || '', c.defaultRate || 0, c.archived ? 1 : 0, JSON.stringify(c.payments || []), JSON.stringify(c.deletedPaymentIds || []), Date.now()]
     );
   });
+}
+
+export function finalizeStaffAfterSync(s) {
+  db.runSync(
+    `UPDATE staff SET name=?, mobile=?, role=?, active=?, pay_type=?, pay_rate=?, earnings=?, payments=?, deleted_earning_ids=?, deleted_payment_ids=?,
+     pending_op=NULL, updated_at=? WHERE id=?`,
+    [
+      s.name,
+      s.mobile || '',
+      s.role,
+      s.active ? 1 : 0,
+      s.payType || 'monthly',
+      s.rate || 0,
+      JSON.stringify(s.earnings || []),
+      JSON.stringify(s.payments || []),
+      JSON.stringify(s.deletedEarningIds || []),
+      JSON.stringify(s.deletedPaymentIds || []),
+      Date.now(),
+      s.id,
+    ]
+  );
 }
 
 export function mergePulledStaff(rows) {

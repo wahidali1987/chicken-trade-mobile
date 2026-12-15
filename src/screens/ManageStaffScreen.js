@@ -9,6 +9,7 @@ import { colors, spacing, type } from '../theme';
 // that staff account the full trader drawer and every trader-only
 // permission (see AppContext's `isTrader`), not just a different label.
 const ROLES = ['Driver', 'Manager', 'Helper', 'Trader'];
+const PAY_TYPES = ['daily', 'monthly'];
 
 function randomPassword() {
   return String(Math.floor(1000 + Math.random() * 9000));
@@ -99,7 +100,7 @@ const RATING_TONE = { veryGood: 'success', good: 'success', average: 'warning', 
 // creates the account here, sets a password, and shares it with them
 // (WhatsApp/verbal) — see AuthScreen's staff login.
 export default function ManageStaffScreen({ navigation }) {
-  const { staff, orders, orderTotals, addStaff, updateStaff, toggleStaffActive, isReadOnly, t } = useApp();
+  const { staff, orders, orderTotals, staffLedger, addStaff, updateStaff, toggleStaffActive, isReadOnly, t } = useApp();
   const ratings = computeStaffRatings(staff, orders, orderTotals);
   const [showArchived, setShowArchived] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
@@ -181,6 +182,21 @@ export default function ManageStaffScreen({ navigation }) {
                 {t('rating_notEnoughData')}
               </Text>
             )}
+            {(() => {
+              const ledger = staffLedger(s.id);
+              return (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: spacing.xs }}>
+                  <Text style={[type.small, { color: colors.textMuted }]}>
+                    {`${t(`payType_${s.payType || 'monthly'}`)} · ₹${Number(s.rate || 0).toLocaleString('en-IN')}${s.payType === 'daily' ? `/${t('label_day')}` : `/${t('label_month')}`}`}
+                  </Text>
+                  {ledger.due > 0 ? (
+                    <Pill text={`${t('label_dueSoFar')} ₹${ledger.due.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`} tone="danger" />
+                  ) : ledger.advance > 0 ? (
+                    <Pill text={`${t('field_totalAdvance')} ₹${ledger.advance.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`} tone="success" />
+                  ) : null}
+                </View>
+              );
+            })()}
             {!isReadOnly ? (
               <View style={{ flexDirection: 'row', gap: spacing.md, marginTop: spacing.sm }}>
                 <TouchableOpacity onPress={() => setEditingId(editingId === s.id ? null : s.id)}>
@@ -259,6 +275,8 @@ function EditStaffForm({ staff, onSave, onClose }) {
   const [name, setName] = useState(staff.name);
   const [mobile, setMobile] = useState(staff.mobile);
   const [role, setRole] = useState(staff.role);
+  const [payType, setPayType] = useState(staff.payType || 'monthly');
+  const [rate, setRate] = useState(staff.rate ? String(staff.rate) : '');
 
   return (
     <View style={{ marginTop: spacing.sm }}>
@@ -266,10 +284,20 @@ function EditStaffForm({ staff, onSave, onClose }) {
       <LabeledInput label={t('field_mobile')} value={mobile} onChangeText={setMobile} keyboardType="numeric" />
       <Text style={[type.label, { marginBottom: 6 }]}>{t('field_role')}</Text>
       <ChoiceChips options={ROLES} value={role} onChange={(v) => confirmRoleChange(v, setRole)} />
+      <View style={{ marginTop: spacing.sm }}>
+        <Text style={[type.label, { marginBottom: 6 }]}>{t('field_payType')}</Text>
+        <ChoiceChips options={PAY_TYPES.map((p) => t(`payType_${p}`))} value={t(`payType_${payType}`)} onChange={(v) => setPayType(v === t('payType_daily') ? 'daily' : 'monthly')} />
+      </View>
+      <LabeledInput
+        label={payType === 'daily' ? t('field_dailyRate') : t('field_monthlySalary')}
+        value={rate}
+        onChangeText={setRate}
+        keyboardType="numeric"
+      />
       <PrimaryButton
         title={t('btn_save')}
         onPress={() => {
-          onSave(staff.id, { name, mobile, role });
+          onSave(staff.id, { name, mobile, role, payType, rate: Number(rate) || 0 });
           onClose();
         }}
       />

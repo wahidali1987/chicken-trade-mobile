@@ -9,6 +9,7 @@ import {
   finalizeOrderAfterSync,
   finalizeFarmerAfterSync,
   finalizeCustomerAfterSync,
+  finalizeStaffAfterSync,
 } from '../db/localDb';
 
 function orderPayload(order) {
@@ -131,6 +132,53 @@ async function pushPartyPayments(table, traderId, toRow) {
   }
 }
 
+// Staff carries TWO id-keyed arrays that need the same merge-on-push
+// treatment as a farmer/customer's `payments` (see pushPartyPayments) —
+// `earnings` (days/months worked) and `payments` (money actually handed
+// over) — each with its own tombstone list, so neither one's add/delete
+// on one device gets clobbered by a whole-row overwrite from another.
+async function pushStaffPayroll(traderId) {
+  const pending = getPendingRows('staff');
+  for (const row of pending) {
+    const { data: remoteRow } = await supabase
+      .from('staff')
+      .select('earnings, deleted_earning_ids, payments, deleted_payment_ids')
+      .eq('id', row.id)
+      .eq('trader_id', traderId)
+      .maybeSingle();
+    let toPush = row;
+    if (remoteRow) {
+      const deletedEarningIds = unionIds(row.deletedEarningIds, remoteRow.deleted_earning_ids);
+      const deletedPaymentIds = unionIds(row.deletedPaymentIds, remoteRow.deleted_payment_ids);
+      toPush = {
+        ...row,
+        earnings: mergeById(row.earnings, remoteRow.earnings, deletedEarningIds),
+        deletedEarningIds,
+        payments: mergeById(row.payments, remoteRow.payments, deletedPaymentIds),
+        deletedPaymentIds,
+      };
+    }
+    const { error } = await supabase.from('staff').upsert({
+      trader_id: traderId,
+      id: toPush.id,
+      name: toPush.name,
+      mobile: toPush.mobile,
+      role: toPush.role,
+      active: toPush.active,
+      pay_type: toPush.payType,
+      pay_rate: toPush.rate || 0,
+      earnings: toPush.earnings || [],
+      deleted_earning_ids: toPush.deletedEarningIds || [],
+      payments: toPush.payments || [],
+      deleted_payment_ids: toPush.deletedPaymentIds || [],
+    });
+    if (!error) {
+      finalizeStaffAfterSync(toPush);
+      clearPending('staff', row.id);
+    }
+  }
+}
+
 export async function pushPending(traderId) {
   await pushPartyPayments('farmers', traderId, (f) => ({
     id: f.id,
@@ -160,15 +208,9 @@ export async function pushPending(traderId) {
   }));
   await pushOrders(traderId);
   // Staff creation always happens online-only (edge function); only
-  // edits (name/role/active toggle) can be queued offline.
-  const pendingStaff = getPendingRows('staff');
-  for (const s of pendingStaff) {
-    const { error } = await supabase
-      .from('staff')
-      .update({ name: s.name, mobile: s.mobile, role: s.role, active: s.active })
-      .eq('id', s.id);
-    if (!error) clearPending('staff', s.id);
-  }
+  // edits (name/role/active toggle, pay type/rate, earnings, payments)
+  // can be queued offline.
+  await pushStaffPayroll(traderId);
 }
 
 // Explicit trader_id filter on every pull — defense in depth on top of
@@ -196,6 +238,8 @@ export async function pullAll(traderId) {
   })));
   mergePulledStaff((staff || []).map((r) => ({
     id: r.id, name: r.name, mobile: r.mobile, role: r.role, active: r.active,
+    payType: r.pay_type, rate: r.pay_rate, earnings: r.earnings || [], payments: r.payments || [],
+    deletedEarningIds: r.deleted_earning_ids || [], deletedPaymentIds: r.deleted_payment_ids || [],
   })));
   mergePulledOrders((orders || []).map((r) => ({ id: r.id, date: r.date, status: r.status, ...r.data })));
 }

@@ -28,6 +28,7 @@ import { useNetStatus } from '../offline/useNetStatus';
 import { translate, DEFAULT_LANGUAGE } from '../i18n/i18n';
 import { logEvent } from '../utils/telemetry';
 import { setTelemetryContext } from '../utils/telemetryContext';
+import { shortOrderId } from '../utils/format';
 
 const LANGUAGE_CONFIG_KEY = 'app_language';
 const SESSION_CONFIG_KEY = 'cached_session';
@@ -766,6 +767,16 @@ export function AppProvider({ children }) {
     [patchFarmerPayments, patchCustomerPayments]
   );
 
+  const updateStaff = useCallback(
+    (id, patch) => {
+      localUpdateStaff(id, patch);
+      setStaff((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+      setPendingCount(getPendingCount());
+      backgroundSync(traderId);
+    },
+    [traderId, backgroundSync]
+  );
+
   // Creating a staff account needs a second auth user — only the
   // create-staff edge function (service role) can do that, so this one
   // action genuinely requires being online.
@@ -779,21 +790,30 @@ export function AppProvider({ children }) {
     if (error || data?.error) {
       throw new Error(data?.error || error.message);
     }
-    const created = { id: data.staff.id, name: data.staff.name, mobile: data.staff.mobile, role: data.staff.role, active: true };
+    const created = {
+      id: data.staff.id,
+      name: data.staff.name,
+      mobile: data.staff.mobile,
+      role: data.staff.role,
+      active: true,
+      payType: 'monthly',
+      rate: 0,
+      earnings: [],
+      payments: [],
+      deletedEarningIds: [],
+      deletedPaymentIds: [],
+    };
     localUpsertStaff(created);
     setStaff((prev) => [...prev, created]);
+    // The create-staff edge function only knows name/mobile/role/password
+    // — pay type/rate aren't set server-side yet, so route them through
+    // the normal queued update path right after, same as editing them
+    // later would.
+    if (s.payType || s.rate) {
+      updateStaff(created.id, { payType: s.payType || 'monthly', rate: Number(s.rate) || 0 });
+    }
     return created.id;
-  }, []);
-
-  const updateStaff = useCallback(
-    (id, patch) => {
-      localUpdateStaff(id, patch);
-      setStaff((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
-      setPendingCount(getPendingCount());
-      backgroundSync(traderId);
-    },
-    [traderId, backgroundSync]
-  );
+  }, [updateStaff]);
 
   const toggleStaffActive = useCallback(
     (id) => {
@@ -802,6 +822,176 @@ export function AppProvider({ children }) {
       updateStaff(id, { active: target.active === false });
     },
     [staff, updateStaff]
+  );
+
+  // Same functional-update shape as patchFarmerPayments (see its own
+  // comment) — staff just has TWO such arrays instead of one: `earnings`
+  // (days/months worked, i.e. what they're owed) and `payments` (money
+  // actually handed over, which can happen any time — mid-month advances,
+  // not just at settlement). `key` picks which array + its own tombstone
+  // list this call is touching.
+  const patchStaffArray = useCallback(
+    (staffId, key, updater) => {
+      const deletedKey = key === 'earnings' ? 'deletedEarningIds' : 'deletedPaymentIds';
+      setStaff((prev) =>
+        prev.map((s) => {
+          if (s.id !== staffId) return s;
+          const result = updater(s[key] || [], s[deletedKey] || []);
+          const items = Array.isArray(result) ? result : result.items;
+          const deletedIds = Array.isArray(result) ? s[deletedKey] || [] : result.deletedIds;
+          const next = { ...s, [key]: items, [deletedKey]: deletedIds };
+          localUpdateStaff(staffId, { [key]: items, [deletedKey]: deletedIds });
+          return next;
+        })
+      );
+      setPendingCount(getPendingCount());
+      backgroundSync(traderId);
+    },
+    [traderId, backgroundSync]
+  );
+
+  // Daily ('roz') staff: one entry per batch of days worked, amount
+  // usually days × their per-day rate but left editable (a trader might
+  // round it or pay a one-off bonus/deduction). Monthly staff: one entry
+  // per month's salary — `days` stays null/unused for those.
+  const addStaffEarning = useCallback(
+    (staffId, { date, days, amount, note }) => {
+      const earningId = newId();
+      patchStaffArray(staffId, 'earnings', (earnings) => [
+        ...earnings,
+        { id: earningId, date, days: days ? Number(days) : null, amount: Number(amount) || 0, note: note || '', createdAt: Date.now() },
+      ]);
+      return earningId;
+    },
+    [patchStaffArray]
+  );
+
+  const deleteStaffEarning = useCallback(
+    (staffId, earningId) => {
+      patchStaffArray(staffId, 'earnings', (earnings, deletedIds) => ({
+        items: earnings.filter((e) => e.id !== earningId),
+        deletedIds: deletedIds.includes(earningId) ? deletedIds : [...deletedIds, earningId],
+      }));
+    },
+    [patchStaffArray]
+  );
+
+  // Money actually paid to the staff — can land any time (mid-month
+  // advance), independent of when an earning entry was logged. `forMonth`
+  // ('YYYY-MM') is only meaningful for monthly staff — which month's
+  // salary this payment counts toward, so due can be shown month-by-month
+  // instead of one lump "total paid" that's meaningless once more than a
+  // month's worth has gone through. Defaults to the payment date's own
+  // month when not given (e.g. the auto-payment from a "Staff" expense).
+  const addStaffPayment = useCallback(
+    (staffId, { date, amount, paymentMode, note, forMonth }) => {
+      const paymentId = newId();
+      patchStaffArray(staffId, 'payments', (payments) => [
+        ...payments,
+        {
+          id: paymentId,
+          date,
+          amount: Number(amount) || 0,
+          paymentMode: paymentMode || 'cash',
+          note: note || '',
+          forMonth: forMonth || (date ? date.slice(0, 7) : null),
+          createdAt: Date.now(),
+        },
+      ]);
+      return paymentId;
+    },
+    [patchStaffArray]
+  );
+
+  const deleteStaffPayment = useCallback(
+    (staffId, paymentId) => {
+      patchStaffArray(staffId, 'payments', (payments, deletedIds) => ({
+        items: payments.filter((p) => p.id !== paymentId),
+        deletedIds: deletedIds.includes(paymentId) ? deletedIds : [...deletedIds, paymentId],
+      }));
+    },
+    [patchStaffArray]
+  );
+
+  // Running payroll balance for one staff member — total earned (every
+  // daily-batch/monthly-salary entry) minus total actually paid. Positive
+  // due means the trader still owes them; negative (shown as advance)
+  // means they've already been paid more than they've earned so far.
+  const staffLedger = useCallback(
+    (staffId) => {
+      const member = staff.find((s) => s.id === staffId);
+      const payments = member?.payments || [];
+      const totalPaid = payments.reduce((s, p) => s + Number(p.amount || 0), 0);
+      const isMonthly = member?.payType === 'monthly';
+      const rate = Number(member?.rate || 0);
+
+      // Monthly staff have no manual "earning" entries at all — each
+      // calendar month's fixed salary IS what's owed for that month. The
+      // month a payment is TAGGED to only decides which months are in
+      // scope for the breakdown below (plus the current month and one
+      // month of backlog, always) — the actual money is pooled and
+      // applied oldest-month-first (a waterfall), not rigidly kept inside
+      // whichever single month it happened to be tagged to. That's what
+      // lets a big lump payment tagged to the current month first clear
+      // an older month still owed, with only the true leftover showing as
+      // an advance — exactly how a trader thinks about "catching up" on
+      // backlog, rather than one month showing a fat "advance" while an
+      // earlier month is still sitting unpaid.
+      let monthlyBreakdown = [];
+      if (isMonthly) {
+        const months = new Set();
+        payments.forEach((p) => {
+          const m = p.forMonth || (p.date ? p.date.slice(0, 7) : null);
+          if (m) months.add(m);
+        });
+        const currentMonth = new Date().toISOString().slice(0, 7);
+        const [cy, cm] = currentMonth.split('-').map(Number);
+        const lastMonth = `${cm === 1 ? cy - 1 : cy}-${String(cm === 1 ? 12 : cm - 1).padStart(2, '0')}`;
+        months.add(currentMonth);
+        months.add(lastMonth);
+
+        // Any pool left over once every known month is fully covered is a
+        // genuine advance not tied to one specific month — surfaced only
+        // in the overall due/advance total below, not attached to any one
+        // month's row (every month here caps out at exactly its own rate).
+        let pool = totalPaid;
+        monthlyBreakdown = Array.from(months)
+          .sort() // ascending (oldest first) — string-sortable 'YYYY-MM'
+          .map((month) => {
+            const applied = Math.max(0, Math.min(pool, rate));
+            pool -= applied;
+            const shortfall = rate - applied;
+            return {
+              month,
+              paid: applied,
+              rate,
+              shortfall,
+              status: shortfall <= 0 ? 'cleared' : applied > 0 ? 'partial' : 'due',
+            };
+          })
+          .reverse(); // newest first, for display
+      }
+
+      const totalEarned = isMonthly ? rate : (member?.earnings || []).reduce((s, e) => s + Number(e.amount || 0), 0);
+      // Computed from the raw totals (not summed from monthlyBreakdown's
+      // per-month `paid`, which is clamped to at most one month's rate
+      // each) so a pool leftover after every known month is covered still
+      // shows up as an overall advance instead of silently disappearing.
+      const net = isMonthly ? rate * monthlyBreakdown.length - totalPaid : totalEarned - totalPaid;
+      return {
+        // Monthly staff have no earning concept — any stray entry here
+        // (e.g. logged before this distinction existed) is hidden rather
+        // than left showing in a history list that otherwise never gets one.
+        earnings: isMonthly ? [] : member?.earnings || [],
+        payments,
+        monthlyBreakdown,
+        totalEarned,
+        totalPaid,
+        due: Math.max(0, net),
+        advance: Math.max(0, -net),
+      };
+    },
+    [staff]
   );
 
   const addOrder = useCallback(
@@ -1109,14 +1299,49 @@ export function AppProvider({ children }) {
       // id lets the multi-device sync merge (offline/sync.js) and
       // removeExpense below identify this exact entry instead of relying
       // on its position in the array.
-      updateOrder(orderId, (o) => ({ expenses: [...o.expenses, { ...expense, id: newId(), createdAt: Date.now() }] }));
+      const expenseId = newId();
+      // A "Staff" expense is money actually handed to one specific staff
+      // member during this trip — instead of making the trader re-enter
+      // it separately on Manage Staff, logging it here already lands on
+      // that staff's payroll. Daily ('roz') staff have no fixed salary to
+      // pay against, so it goes in as an EARNING (stays owed until the
+      // trader separately records paying them in the staff Payment tab).
+      // Monthly staff's due is just their fixed salary minus payments —
+      // they have no earning concept at all — so for them this amount
+      // goes straight in as a PAYMENT instead, reducing that due directly.
+      // `staffEarningId`/`staffPaymentId` link back to whichever one was
+      // created so deleting this expense also removes it, instead of
+      // leaving an orphaned entry behind.
+      let staffEarningId = null;
+      let staffPaymentId = null;
+      if (expense.type === 'Staff' && expense.staffId) {
+        const order = orders.find((o) => o.id === orderId);
+        const member = staff.find((s) => s.id === expense.staffId);
+        const date = order?.date || new Date().toISOString().slice(0, 10);
+        const note = `${t('order_hash')} #${shortOrderId(orderId)}${expense.note ? ` — ${expense.note}` : ''}`;
+        if (member?.payType === 'monthly') {
+          staffPaymentId = addStaffPayment(expense.staffId, { date, amount: expense.amount, paymentMode: 'cash', note });
+        } else {
+          staffEarningId = addStaffEarning(expense.staffId, { date, amount: expense.amount, note });
+        }
+      }
+      updateOrder(orderId, (o) => ({
+        expenses: [...o.expenses, { ...expense, id: expenseId, staffEarningId, staffPaymentId, createdAt: Date.now() }],
+      }));
     },
-    [updateOrder]
+    [updateOrder, orders, staff, addStaffEarning, addStaffPayment, t]
   );
 
   const removeExpense = useCallback(
     (orderId, expenseId) => {
       updateOrder(orderId, (o) => {
+        const target = o.expenses.find((e) => e.id === expenseId);
+        if (target?.staffEarningId && target.staffId) {
+          deleteStaffEarning(target.staffId, target.staffEarningId);
+        }
+        if (target?.staffPaymentId && target.staffId) {
+          deleteStaffPayment(target.staffId, target.staffPaymentId);
+        }
         const deletedIds = o.deletedIds || [];
         return {
           expenses: o.expenses.filter((e) => e.id !== expenseId),
@@ -1124,7 +1349,7 @@ export function AppProvider({ children }) {
         };
       });
     },
-    [updateOrder]
+    [updateOrder, deleteStaffEarning, deleteStaffPayment]
   );
 
   // ---- calculation helpers ----
@@ -1741,6 +1966,11 @@ export function AppProvider({ children }) {
     addStaff,
     updateStaff,
     toggleStaffActive,
+    addStaffEarning,
+    deleteStaffEarning,
+    addStaffPayment,
+    deleteStaffPayment,
+    staffLedger,
     addOrder,
     updateOrder,
     setOrderStatus,
