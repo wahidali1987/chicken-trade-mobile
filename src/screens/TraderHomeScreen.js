@@ -82,7 +82,7 @@ export default function TraderHomeScreen({ navigation }) {
         contentContainerStyle={{ padding: spacing.lg, gap: spacing.md, paddingBottom: spacing.xl * 2 }}
         renderItem={({ item }) => {
           const s = STATUS_LABELS[item.status] || STATUS_LABELS.new;
-          const accentColor = { default: colors.border, warning: colors.warning, success: colors.success }[s.tone] || colors.border;
+          const accentColor = { default: colors.border, warning: colors.warning, success: colors.success, danger: colors.danger }[s.tone] || colors.border;
           const tot = orderTotals(item);
           // Per-bird average weight lost in transit — loading avg minus
           // delivery avg, not the same as shortagePct (which is total
@@ -98,6 +98,18 @@ export default function TraderHomeScreen({ navigation }) {
           // own district — a farmer's trips don't always start at home.
           const farmerPlace = firstFarmerLine?.location || farmer?.district;
           const customerPlace = firstCustomerLine?.location || customer?.district;
+          // A party's own bird type (set per-farmer/customer in New/Edit
+          // Order) can override the order's default — so an order mixing
+          // e.g. Sonali and Broiler across its parties shouldn't just show
+          // the default here; show every distinct bird type actually used.
+          const orderBirdTypes = Array.from(
+            new Set(
+              [...item.farmerLines, ...item.customerLines]
+                .map((l) => l.birdType || item.birdType)
+                .filter(Boolean)
+            )
+          );
+          const birdTypeDisplay = orderBirdTypes.map((bt) => birdTypeLabel(bt)).join(' / ');
           return (
             <TouchableOpacity
               onPress={() => navigation.navigate('OrderDetail', { orderId: item.id })}
@@ -107,7 +119,7 @@ export default function TraderHomeScreen({ navigation }) {
                 <View style={styles.rowBetween}>
                   <Text style={type.h2}>
                     {`🐔 ${t('order_hash')} #${shortOrderId(item.id)}`}
-                    {item.birdType ? ` · ${birdTypeLabel(item.birdType)}` : ''}
+                    {birdTypeDisplay ? ` · ${birdTypeDisplay}` : ''}
                   </Text>
                   <Text style={{ color: colors.accent, fontSize: 13, fontWeight: '700' }}>{item.date}</Text>
                 </View>
@@ -137,10 +149,24 @@ export default function TraderHomeScreen({ navigation }) {
                     </Text>
                   ) : null}
                 </Text>
+                {/* shortageQty/avgRate are in whichever unit this order is
+                    actually priced in (pieces for a piece-only order) —
+                    hardcoding "kg" here showed a piece-count labeled as
+                    kg, and a per-piece rate labeled as per-kg.
+                    Shortage-per-km only makes physical sense as a WEIGHT
+                    rate (birds losing water weight over the trip) — a
+                    bird either survives the trip or doesn't, so "0.11
+                    pc/km" has no real meaning and is left out for a
+                    piece-only order. */}
                 <Text style={[type.small, { color: colors.textMuted, marginTop: spacing.xs }]}>
-                  {`\u{1F4C9} ${tot.shortagePct.toFixed(1)}% (${tot.shortageQty.toFixed(3)} kg)   ↕️ ₹${(tot.avgDeliveryRate - tot.avgRate).toFixed(2)}/kg` +
+                  {`\u{1F4C9} ${tot.shortagePct.toFixed(1)}% (${
+                    tot.shortageUnit === 'piece' ? tot.shortageQty.toFixed(0) : tot.shortageQty.toFixed(3)
+                  } ${tot.shortageUnit === 'piece' ? 'pc' : 'kg'})   ↕️ ₹${(tot.avgDeliveryRate - tot.avgRate).toFixed(2)}/${tot.shortageUnit === 'piece' ? 'piece' : 'kg'}` +
                     (item.vehicle.totalKm > 0
-                      ? `   \u{1F6E3}️ ${(item.vehicle.totalKm / 2).toFixed(0)} km   ⚖️ ${(tot.shortageQty / (item.vehicle.totalKm / 2)).toFixed(2)} kg/km`
+                      ? `   \u{1F6E3}️ ${(item.vehicle.totalKm / 2).toFixed(0)} km` +
+                        (tot.shortageUnit === 'piece'
+                          ? ''
+                          : `   ⚖️ ${(tot.shortageQty / (item.vehicle.totalKm / 2)).toFixed(2)} kg/km`)
                       : '')}
                 </Text>
                 {avgLoadingWeight > 0 && avgDeliveryWeight > 0 ? (

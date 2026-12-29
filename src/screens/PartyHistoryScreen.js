@@ -271,6 +271,7 @@ export default function PartyHistoryScreen({ route, navigation }) {
 
   const renderOrderRow = (r, balanceAfter) => {
     const paid = r.amount - r.due;
+    const isPieceRate = r.rateUnit === 'piece';
     return (
       <TouchableOpacity
         key={`order-${r.orderId}`}
@@ -292,19 +293,44 @@ export default function PartyHistoryScreen({ route, navigation }) {
               const sameAsParty = g.label && g.label.trim().toLowerCase() === party.name.trim().toLowerCase();
               const shownLabel = sameAsParty ? null : g.label;
               return (
-                <Text key={i} style={{ fontSize: 11, marginTop: 2, color: colors.textSecondary }}>
-                  {`${[shownLabel, g.birdType || null].filter(Boolean).join(' · ')}${shownLabel || g.birdType ? ': ' : ''}${g.pieces} pc · ${Number(g.weightKg || 0).toFixed(3)} kg × ₹${Number(g.rate || 0).toFixed(2)} = ₹${g.amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
-                </Text>
+                <React.Fragment key={i}>
+                  <Text style={{ fontSize: 11, marginTop: 2, color: colors.textSecondary }}>
+                    {`${[shownLabel, g.birdType || null].filter(Boolean).join(' · ')}${shownLabel || g.birdType ? ': ' : ''}${g.pieces} pc${!isPieceRate || g.weightKg > 0 ? ` · ${Number(g.weightKg || 0).toFixed(3)} kg` : ''} × ₹${Number(g.rate || 0).toFixed(2)} = ₹${g.amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                  </Text>
+                  {(g.weakBatches || []).map((wb, wi) => (
+                    <Text key={wi} style={{ fontSize: 11, marginTop: 1, marginLeft: spacing.sm, color: colors.textMuted, fontStyle: 'italic' }}>
+                      {`↳ Lame bird${g.weakBatches.length > 1 ? ` #${wi + 1}` : ''}: ${wb.pieces} pc${!isPieceRate || wb.weightKg > 0 ? ` · ${Number(wb.weightKg || 0).toFixed(3)} kg` : ''} × ₹${Number(wb.rate || 0).toFixed(2)} = ₹${wb.amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                    </Text>
+                  ))}
+                </React.Fragment>
               );
             })}
+            {(r.weakBatches || []).map((wb, wi) => (
+              <Text key={`line-weak-${wi}`} style={{ fontSize: 11, marginTop: 1, marginLeft: spacing.sm, color: colors.textMuted, fontStyle: 'italic' }}>
+                {`↳ Lame bird${r.weakBatches.length > 1 ? ` #${wi + 1}` : ''}: ${wb.pieces} pc${!isPieceRate || wb.weightKg > 0 ? ` · ${Number(wb.weightKg || 0).toFixed(3)} kg` : ''} × ₹${Number(wb.rate || 0).toFixed(2)} = ₹${wb.amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+              </Text>
+            ))}
             <Text style={{ fontSize: 11, marginTop: 4, fontWeight: '700', color: colors.text }}>
-              {`Gross Total: ${r.pieces} pc · ${Number(r.weightKg || 0).toFixed(3)} kg = ₹${r.amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+              {`Gross Total: ${r.pieces} pc${!isPieceRate || r.weightKg > 0 ? ` · ${Number(r.weightKg || 0).toFixed(3)} kg` : ''} = ₹${r.amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
             </Text>
           </>
         ) : (
-          <Text style={[type.small, { marginTop: 2, color: colors.textSecondary }]}>
-            {r.pieces} pc · {Number(r.weightKg || 0).toFixed(3)} kg {'×'} {'₹'}{Number(r.rate || 0).toFixed(2)}/kg
-          </Text>
+          <>
+            {/* rate/pieces here are the FRESH portion only — a lame/weak
+                batch is priced at its own rate, shown as its own line
+                below, so this one line's numbers still multiply out to
+                its own amount. */}
+            <Text style={[type.small, { marginTop: 2, color: colors.textSecondary }]}>
+              {isPieceRate
+                ? `${r.normalQuantity} pc × ₹${Number(r.rate || 0).toFixed(2)}/piece = ₹${r.normalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                : `${r.pieces} pc · ${Number(r.normalQuantity || 0).toFixed(3)} kg × ₹${Number(r.rate || 0).toFixed(2)}/kg = ₹${r.normalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+            </Text>
+            {(r.weakBatches || []).map((wb, wi) => (
+              <Text key={wi} style={{ fontSize: 11, marginTop: 1, color: colors.textMuted, fontStyle: 'italic' }}>
+                {`↳ Lame bird${r.weakBatches.length > 1 ? ` #${wi + 1}` : ''}: ${wb.pieces} pc${!isPieceRate || wb.weightKg > 0 ? ` · ${Number(wb.weightKg || 0).toFixed(3)} kg` : ''} × ₹${Number(wb.rate || 0).toFixed(2)} = ₹${wb.amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+              </Text>
+            ))}
+          </>
         )}
 
         <View style={styles.pillRow}>

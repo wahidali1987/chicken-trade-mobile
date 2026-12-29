@@ -86,7 +86,7 @@ function buildPartyBody({ order, party, line, totals, side, canSeeRate, canSeeAm
           <tbody>${line.weighings.map((w, i) => readingRowHtml(w, i)).join('') || `<tr><td colspan="${readingsColspan}">No readings recorded.</td></tr>`}</tbody>
         </table>`;
 
-  const due = totals.amount - Number(line.paidAmount || 0);
+  const due = totals.due;
 
   const isPieceRate = line.rateUnit === 'piece';
   // A sub-farmer/sub-customer added with its own rate (AddReadingScreen's
@@ -133,7 +133,7 @@ function buildPartyBody({ order, party, line, totals, side, canSeeRate, canSeeAm
           <tbody>${subPartyTotals()
             .map(
               (b) =>
-                `<tr><td>${subPartyName(b.subFarmerId)}</td><td>${b.pieces}</td><td>${Number(b.weightKg || 0).toFixed(3)} kg</td>${
+                `<tr><td>${subPartyName(b.subFarmerId)}</td><td>${b.pieces}</td><td>${!isPieceRate || b.weightKg > 0 ? `${Number(b.weightKg || 0).toFixed(3)} kg` : '—'}</td>${
                   canSeeRate ? `<td>₹${b.rate.toFixed(2)}/${isPieceRate ? 'piece' : 'kg'}</td>` : ''
                 }${canSeeAmount ? `<td>${rupee(b.amount)}</td>` : ''}</tr>`
             )
@@ -146,8 +146,12 @@ function buildPartyBody({ order, party, line, totals, side, canSeeRate, canSeeAm
         <table class="totals">
           <tbody>
             <tr><td>Total pieces</td><td>${totals.pieces}</td></tr>
-            <tr><td>Total weight</td><td>${Number(totals.weightKg || 0).toFixed(3)} kg</td></tr>
-            <tr><td>Avg weight/bird</td><td>${totals.avgWeight.toFixed(3)} kg</td></tr>
+            ${
+              !isPieceRate || totals.weightKg > 0
+                ? `<tr><td>Total weight</td><td>${Number(totals.weightKg || 0).toFixed(3)} kg</td></tr>
+            <tr><td>Avg weight/bird</td><td>${totals.avgWeight.toFixed(3)} kg</td></tr>`
+                : ''
+            }
             ${
               canSeeRate
                 ? hasCustomRates
@@ -157,16 +161,26 @@ function buildPartyBody({ order, party, line, totals, side, canSeeRate, canSeeAm
             }
             ${
               canSeeAmount && totals.weakAmount > 0
-                ? `<tr><td>Fresh bird</td><td>${totals.pieces - totals.weakPieces} pc · ${Number(totals.normalWeightKg || 0).toFixed(3)} kg = ${rupee(totals.normalAmount)}</td></tr>
-                   <tr><td>Lame bird${canSeeRate ? ` (₹${Number(line.weakRate || 0).toFixed(2)}/${line.rateUnit === 'piece' ? 'piece' : 'kg'})` : ''}</td><td>${totals.weakPieces} pc · ${Number(totals.weakWeightKg || 0).toFixed(3)} kg = ${rupee(totals.weakAmount)}</td></tr>`
+                ? `<tr><td>Fresh bird</td><td>${totals.pieces - totals.weakPieces} pc${!isPieceRate || totals.normalWeightKg > 0 ? ` · ${Number(totals.normalWeightKg || 0).toFixed(3)} kg` : ''} = ${rupee(totals.normalAmount)}</td></tr>
+                   ${(totals.weakBatches || [])
+                     .map(
+                       (wb, wi) =>
+                         `<tr><td>Lame bird${totals.weakBatches.length > 1 ? ` #${wi + 1}` : ''}${canSeeRate ? ` (₹${Number(wb.rate || 0).toFixed(2)}/${line.rateUnit === 'piece' ? 'piece' : 'kg'})` : ''}</td><td>${wb.pieces} pc${!isPieceRate || wb.weightKg > 0 ? ` · ${Number(wb.weightKg || 0).toFixed(3)} kg` : ''} = ${rupee(wb.amount)}</td></tr>`
+                     )
+                     .join('')}`
                 : ''
             }
             ${canSeeAmount ? `<tr><td>Total amount</td><td>${rupee(totals.amount)}</td></tr>` : ''}
             ${
-              canSeeAmount && Number(line.paidAmount || 0) > 0
-                ? `<tr><td>Paid${line.paymentMode ? ` (${line.paymentMode[0].toUpperCase()}${line.paymentMode.slice(1)})` : ''}${
-                    line.paymentNote ? `<br/><span style="font-size:11px;font-style:italic;color:#6B6557">${line.paymentNote}</span>` : ''
-                  }</td><td>${rupee(line.paidAmount)}</td></tr>`
+              canSeeAmount && (totals.payments || []).length > 0
+                ? totals.payments
+                    .map(
+                      (p) =>
+                        `<tr><td>Paid${p.mode ? ` (${p.mode[0].toUpperCase()}${p.mode.slice(1)})` : ''}${
+                          p.note ? `<br/><span style="font-size:11px;font-style:italic;color:#6B6557">${p.note}</span>` : ''
+                        }</td><td>${rupee(p.amount)}</td></tr>`
+                    )
+                    .join('')
                 : ''
             }
             ${
@@ -309,18 +323,21 @@ function buildLedgerHtml({ party, type, ledger }) {
     const groups = r.groups && r.groups.length > 0 ? r.groups : [{ label: null, birdType: null, pieces: r.pieces, weightKg: r.weightKg, rate: r.rate, amount: r.amount }];
     const multi = groups.length > 1;
     groups.forEach((g, i) => {
+      const isGroupPieceRate = r.rateUnit === 'piece';
       const qtyLabel = `${g.birdType ? `${g.birdType} · ` : ''}${g.pieces} pc`;
+      const weightCell = !isGroupPieceRate || Number(g.weightKg || 0) > 0 ? `${Number(g.weightKg || 0).toFixed(3)} kg` : '—';
       orderEvents.push({
         date: r.date,
         due: 0,
-        html: `<tr><td>${i === 0 ? r.date : ''}</td><td>${i === 0 ? `#${shortOrderId(r.orderId)}` : ''}</td><td></td><td>${qtyLabel}</td><td>${Number(g.weightKg || 0).toFixed(3)} kg</td><td>₹${Number(g.rate || 0).toFixed(2)}/${r.rateUnit === 'piece' ? 'piece' : 'kg'}</td><td>${rupee(g.amount)}</td><td>${multi ? '' : rupee(g.amount - r.due)}</td><td>${multi ? '' : rupee(r.due)}</td></tr>`,
+        html: `<tr><td>${i === 0 ? r.date : ''}</td><td>${i === 0 ? `#${shortOrderId(r.orderId)}` : ''}</td><td></td><td>${qtyLabel}</td><td>${weightCell}</td><td>₹${Number(g.rate || 0).toFixed(2)}/${r.rateUnit === 'piece' ? 'piece' : 'kg'}</td><td>${rupee(g.amount)}</td><td>${multi ? '' : rupee(g.amount - r.due)}</td><td>${multi ? '' : rupee(r.due)}</td></tr>`,
       });
     });
     if (multi) {
+      const totalWeightCell = r.rateUnit !== 'piece' || Number(r.weightKg || 0) > 0 ? `${Number(r.weightKg || 0).toFixed(3)} kg` : '—';
       orderEvents.push({
         date: r.date,
         due: r.due,
-        html: `<tr style="font-weight:600"><td></td><td></td><td></td><td>Total</td><td>${Number(r.weightKg || 0).toFixed(3)} kg</td><td></td><td>${rupee(r.amount)}</td><td>${rupee(r.amount - r.due)}</td><td>${rupee(r.due)}</td></tr>`,
+        html: `<tr style="font-weight:600"><td></td><td></td><td></td><td>Total</td><td>${totalWeightCell}</td><td></td><td>${rupee(r.amount)}</td><td>${rupee(r.amount - r.due)}</td><td>${rupee(r.due)}</td></tr>`,
       });
     } else {
       orderEvents[orderEvents.length - 1].due = r.due;

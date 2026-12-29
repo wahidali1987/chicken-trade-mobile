@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, Alert, Modal } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, Alert } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-aware-scroll-view';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useApp } from '../context/AppContext';
@@ -39,18 +39,23 @@ export default function LoadingWeighingScreen({ route, navigation }) {
       ? [{ id: 'legacy', uri: line.dharaPhotoUri, uploaded: line.dharaPhotoUploaded }]
       : [];
   const farmer = farmers.find((f) => f.id === line.farmerId);
+  const isPieceRate = line.rateUnit === 'piece';
   const canSeeRate = isTrader || staffVisibility.loadingRate;
   const canSeePayment = isTrader || staffVisibility.farmerPaidAmount;
   const isLocked = order.status === 'settled' || isReadOnly;
 
-  const [paymentModalOpen, setPaymentModalOpen] = useState(false);
-  const [paymentMode, setPaymentMode] = useState(line.paymentMode);
-  const [paidAmount, setPaidAmount] = useState(String(line.paidAmount || ''));
-  const [paymentNote, setPaymentNote] = useState(line.paymentNote || '');
-  const [showWeak, setShowWeak] = useState(Number(line.weakPieces || 0) > 0);
-  const [weakPieces, setWeakPieces] = useState(String(line.weakPieces || ''));
-  const [weakWeightKg, setWeakWeightKg] = useState(String(line.weakWeightKg || ''));
-  const [weakRate, setWeakRate] = useState(String(line.weakRate || ''));
+  // Lame/weak-bird batches are now entered on their own dedicated screen
+  // (AddLameReadingScreen — a trader can have more than one batch on the
+  // very same farmer, sold at different rates) and read straight off
+  // `line` here; lineTotals' own resolveWeakBatches already folds in an
+  // older order's single weakPieces/weakWeightKg/weakRate, so no local
+  // editable copy is needed on this screen any more.
+  const weakBatchCount =
+    Array.isArray(line.weakBatches) && line.weakBatches.length > 0
+      ? line.weakBatches.length
+      : Number(line.weakPieces || 0) > 0 || Number(line.weakWeightKg || 0) > 0
+        ? 1
+        : 0;
 
   // Mixed-bird-type loading (e.g. Sonali @200 and Broiler @150 bought
   // from the same farmer on the same trip) — group readings under a
@@ -70,9 +75,6 @@ export default function LoadingWeighingScreen({ route, navigation }) {
   const [editName, setEditName] = useState('');
   const [editRate, setEditRate] = useState('');
   const [editBirdType, setEditBirdType] = useState('');
-  const [editWeakPieces, setEditWeakPieces] = useState('');
-  const [editWeakWeightKg, setEditWeakWeightKg] = useState('');
-  const [editWeakRate, setEditWeakRate] = useState('');
 
   const confirmRemoveSubParty = (sf) => {
     Alert.alert(t('subParty_removeConfirmTitle'), t('subParty_removeConfirmBody'), [
@@ -81,15 +83,7 @@ export default function LoadingWeighingScreen({ route, navigation }) {
     ]);
   };
 
-  const totals = lineTotals(
-    {
-      ...line,
-      weakPieces: Number(weakPieces || 0),
-      weakWeightKg: Number(weakWeightKg || 0),
-      weakRate: Number(weakRate || 0),
-    },
-    { additiveWeak: true }
-  );
+  const totals = lineTotals(line, { additiveWeak: true });
   const subFarmers = line.subFarmers || [];
   // Row 0 is just the main farmer's own location (no name — see
   // NewOrderScreen), so it's not a real "extra" farmer on its own.
@@ -104,32 +98,8 @@ export default function LoadingWeighingScreen({ route, navigation }) {
     ...line,
     weighings: line.weighings.filter((w) => !w.subFarmerId),
     subFarmers: [],
-    weakPieces: Number(weakPieces || 0),
-    weakWeightKg: Number(weakWeightKg || 0),
-    weakRate: Number(weakRate || 0),
   };
   const mainTotals = lineTotals(mainLine, { additiveWeak: true });
-
-  const savePayment = () => {
-    if (isLocked) {
-      navigation.goBack();
-      return;
-    }
-    updateOrder(orderId, (o) => {
-      const lines = [...o.farmerLines];
-      lines[lineIndex] = {
-        ...lines[lineIndex],
-        paymentMode,
-        paidAmount: Number(paidAmount || 0),
-        paymentNote: paymentNote.trim(),
-        weakPieces: Number(weakPieces || 0),
-        weakWeightKg: Number(weakWeightKg || 0),
-        weakRate: Number(weakRate || 0),
-      };
-      return { farmerLines: lines };
-    });
-    navigation.goBack();
-  };
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }} edges={['top']}>
@@ -150,7 +120,7 @@ export default function LoadingWeighingScreen({ route, navigation }) {
             {[farmer.area, farmer.district, farmer.state, farmer.pincode].filter(Boolean).join(', ')}
           </Text>
         ) : null}
-        {line.expectedWeightKg ? (
+        {!isPieceRate && line.expectedWeightKg ? (
           <Text style={[type.small, { marginTop: -8, color: colors.text, fontWeight: '700', fontSize: 13 }]}>
             {`Expected ~${Number(line.expectedWeightKg).toFixed(3)} kg`}
           </Text>
@@ -234,58 +204,57 @@ export default function LoadingWeighingScreen({ route, navigation }) {
           </TouchableOpacity>
 
           <View style={styles.totalsBox}>
-            <Row label={t('label_total')} value={`${mainTotals.pieces} pc \u00b7 ${Number(mainTotals.weightKg || 0).toFixed(3)} kg`} />
-            <Row label={t('field_avgWeight')} value={`${mainTotals.avgWeight.toFixed(3)} kg`} />
+            {/* Weight is optional on a piece-rate line and often never
+                entered — only show the kg figures when there actually is
+                a weight, so a piece-only trade doesn't show a meaningless
+                "0.000 kg". */}
+            <Row
+              label={t('label_total')}
+              value={
+                !isPieceRate || mainTotals.weightKg > 0
+                  ? `${mainTotals.pieces} pc \u00b7 ${Number(mainTotals.weightKg || 0).toFixed(3)} kg`
+                  : `${mainTotals.pieces} pc`
+              }
+            />
+            {!isPieceRate || mainTotals.weightKg > 0 ? (
+              <Row label={t('field_avgWeight')} value={`${mainTotals.avgWeight.toFixed(3)} kg`} />
+            ) : null}
             {canSeeRate ? <Row label={t('field_rate')} value={`\u20b9${Number(line.rate || 0).toFixed(2)}/${line.rateUnit === 'piece' ? 'piece' : 'kg'}`} /> : null}
             {canSeePayment && mainTotals.weakAmount > 0 ? (
               <>
                 <Row
                   label={t('field_freshBird')}
-                  value={`${mainTotals.pieces - mainTotals.weakPieces} pc \u00b7 ${Number(mainTotals.normalWeightKg || 0).toFixed(3)} kg = \u20b9${mainTotals.normalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                  value={
+                    !isPieceRate || mainTotals.normalWeightKg > 0
+                      ? `${mainTotals.pieces - mainTotals.weakPieces} pc \u00b7 ${Number(mainTotals.normalWeightKg || 0).toFixed(3)} kg = \u20b9${mainTotals.normalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                      : `${mainTotals.pieces - mainTotals.weakPieces} pc = \u20b9${mainTotals.normalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                  }
                 />
                 <Row
                   label={t('field_weakPieces')}
-                  value={`${mainTotals.weakPieces} pc \u00b7 ${Number(mainTotals.weakWeightKg || 0).toFixed(3)} kg = \u20b9${mainTotals.weakAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                  value={
+                    !isPieceRate || mainTotals.weakWeightKg > 0
+                      ? `${mainTotals.weakPieces} pc \u00b7 ${Number(mainTotals.weakWeightKg || 0).toFixed(3)} kg = \u20b9${mainTotals.weakAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                      : `${mainTotals.weakPieces} pc = \u20b9${mainTotals.weakAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                  }
                 />
               </>
             ) : null}
             {canSeePayment ? <Row label={t('field_totalAmount')} value={`\u20b9${mainTotals.amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`} /> : null}
           </View>
 
-          {!isLocked ? (
-            showWeak ? (
-              <View style={{ marginTop: spacing.sm }}>
-                <Text style={[type.label, { marginBottom: spacing.xs }]}>{t('section_weakPieces')}</Text>
-                <View style={{ flexDirection: 'row', gap: spacing.sm, alignItems: 'flex-end' }}>
-                  <View style={{ flex: 1 }}>
-                    <LabeledInput label={t('field_pieces')} value={weakPieces} onChangeText={setWeakPieces} keyboardType="numeric" />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <LabeledInput label={t('field_weakWeightKg')} value={weakWeightKg} onChangeText={setWeakWeightKg} keyboardType="numeric" />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <LabeledInput label={t('field_weakRate')} value={weakRate} onChangeText={setWeakRate} keyboardType="numeric" />
-                  </View>
-                  <TouchableOpacity
-                    onPress={() => {
-                      setShowWeak(false);
-                      setWeakPieces('');
-                      setWeakWeightKg('');
-                      setWeakRate('');
-                    }}
-                    style={{ marginBottom: spacing.sm }}
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                  >
-                    <Text style={{ color: colors.danger, fontSize: 18, fontWeight: '700' }}>{'✕'}</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            ) : (
-              <TouchableOpacity onPress={() => setShowWeak(true)} style={{ marginTop: spacing.sm }}>
-                <Text style={styles.addLink}>{t('btn_addWeakPieces')}</Text>
-              </TouchableOpacity>
-            )
-          ) : null}
+          {/* Lame birds can go to more than one buyer at more than one rate
+              on the very same farmer — entered on their own dedicated
+              screen (same pattern as "Add Reading"), not inline here. */}
+          <TouchableOpacity
+            style={styles.readingsLink}
+            onPress={() => navigation.navigate('AddLameReading', { orderId, lineIndex, side: 'farmer' })}
+          >
+            <Text style={type.body}>
+              {weakBatchCount > 0 ? `${weakBatchCount} ${t('section_weakPieces')}` : t('section_weakPieces')}
+            </Text>
+            <Text style={styles.addLink}>{isLocked ? t('btn_view') : t('btn_addWeakPieces')}</Text>
+          </TouchableOpacity>
 
           {mainTotals.pieces > 0 ? (
             <PdfExportRow
@@ -358,9 +327,6 @@ export default function LoadingWeighingScreen({ route, navigation }) {
                         setEditName(sf.name);
                         setEditRate(sf.rate ? String(sf.rate) : '');
                         setEditBirdType(sf.birdType || (line.birdType || order.birdType) || birdTypes[0]?.key);
-                        setEditWeakPieces(sf.weakPieces ? String(sf.weakPieces) : '');
-                        setEditWeakWeightKg(sf.weakWeightKg ? String(sf.weakWeightKg) : '');
-                        setEditWeakRate(sf.weakRate ? String(sf.weakRate) : '');
                       }}
                     >
                       <Text style={styles.addLink}>{t('btn_edit')}</Text>
@@ -388,18 +354,6 @@ export default function LoadingWeighingScreen({ route, navigation }) {
                     value={birdTypes.find((bt) => bt.key === editBirdType)?.label || editBirdType}
                     onChange={(label) => setEditBirdType(birdTypes.find((bt) => bt.label === label)?.key || label)}
                   />
-                  <Text style={[type.label, { marginTop: spacing.xs }]}>{t('section_weakPieces')}</Text>
-                  <View style={{ flexDirection: 'row', gap: spacing.sm }}>
-                    <View style={{ flex: 1 }}>
-                      <LabeledInput label={t('field_pieces')} value={editWeakPieces} onChangeText={setEditWeakPieces} keyboardType="numeric" />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <LabeledInput label={t('field_weakWeightKg')} value={editWeakWeightKg} onChangeText={setEditWeakWeightKg} keyboardType="numeric" />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <LabeledInput label={t('field_weakRate')} value={editWeakRate} onChangeText={setEditWeakRate} keyboardType="numeric" />
-                    </View>
-                  </View>
                   <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs }}>
                     <TouchableOpacity
                       style={styles.addPartyBtn}
@@ -409,9 +363,6 @@ export default function LoadingWeighingScreen({ route, navigation }) {
                           name: editName,
                           rate: editRate,
                           birdType: editBirdType,
-                          weakPieces: editWeakPieces,
-                          weakWeightKg: editWeakWeightKg,
-                          weakRate: editWeakRate,
                         });
                         setEditingPartyId(null);
                       }}
@@ -437,18 +388,46 @@ export default function LoadingWeighingScreen({ route, navigation }) {
                 </Text>
                 <Text style={styles.addLink}>{isLocked ? t('btn_view') : t('btn_addReading')}</Text>
               </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.readingsLink}
+                onPress={() => navigation.navigate('AddLameReading', { orderId, lineIndex, side: 'farmer', initialSubFarmerId: sf.id })}
+              >
+                <Text style={type.body}>
+                  {(bucket.weakBatches || []).length > 0 ? `${bucket.weakBatches.length} ${t('section_weakPieces')}` : t('section_weakPieces')}
+                </Text>
+                <Text style={styles.addLink}>{isLocked ? t('btn_view') : t('btn_addWeakPieces')}</Text>
+              </TouchableOpacity>
               <View style={styles.totalsBox}>
-                <Row label={t('label_total')} value={`${bucket.pieces} pc · ${Number(bucket.weightKg || 0).toFixed(3)} kg`} />
-                <Row label={t('field_avgWeight')} value={`${bucket.avgWeight.toFixed(3)} kg`} />
+                {/* Weight is optional on a piece-rate line — hide the kg
+                    figures rather than show a meaningless "0.000 kg". */}
+                <Row
+                  label={t('label_total')}
+                  value={
+                    !isPieceRate || bucket.weightKg > 0
+                      ? `${bucket.pieces} pc · ${Number(bucket.weightKg || 0).toFixed(3)} kg`
+                      : `${bucket.pieces} pc`
+                  }
+                />
+                {!isPieceRate || bucket.weightKg > 0 ? (
+                  <Row label={t('field_avgWeight')} value={`${bucket.avgWeight.toFixed(3)} kg`} />
+                ) : null}
                 {canSeePayment && bucket.weakAmount > 0 ? (
                   <>
                     <Row
                       label={t('field_freshBird')}
-                      value={`${bucket.pieces - bucket.weakPieces} pc · ${Number(bucket.weightKg - bucket.weakWeightKg || 0).toFixed(3)} kg = ₹${bucket.normalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                      value={
+                        !isPieceRate || bucket.weightKg - bucket.weakWeightKg > 0
+                          ? `${bucket.pieces - bucket.weakPieces} pc · ${Number(bucket.weightKg - bucket.weakWeightKg || 0).toFixed(3)} kg = ₹${bucket.normalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                          : `${bucket.pieces - bucket.weakPieces} pc = ₹${bucket.normalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                      }
                     />
                     <Row
                       label={t('field_weakPieces')}
-                      value={`${bucket.weakPieces} pc · ${Number(bucket.weakWeightKg || 0).toFixed(3)} kg = ₹${bucket.weakAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                      value={
+                        !isPieceRate || bucket.weakWeightKg > 0
+                          ? `${bucket.weakPieces} pc · ${Number(bucket.weakWeightKg || 0).toFixed(3)} kg = ₹${bucket.weakAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                          : `${bucket.weakPieces} pc = ₹${bucket.weakAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                      }
                     />
                   </>
                 ) : null}
@@ -543,86 +522,24 @@ export default function LoadingWeighingScreen({ route, navigation }) {
           )
         ) : null}
 
+        {/* Payment is only ever added in ONE place — Party History's own
+            ledger (farmerLedger/customerLedger), which tracks a running
+            balance across every order for this farmer, not one order at a
+            time. So this order's own "due" is no longer a real number once
+            a payment can land here instead of on this line — showing one
+            would just go stale the moment a payment is added from Party
+            History. This is a link only, no due/paid claim. */}
         {canSeePayment ? (
-          <TouchableOpacity style={styles.paymentSummaryRow} onPress={() => setPaymentModalOpen(true)}>
-            <View>
-              <Text style={type.body}>
-                {Number(paidAmount || 0) > 0
-                  ? `${paymentMode} · ₹${Number(paidAmount || 0).toFixed(2)}`
-                  : t('btn_addPayment')}
-              </Text>
-              {Number(paidAmount || 0) < totals.amount ? (
-                <Text style={{ color: colors.danger, fontSize: 12, marginTop: 2 }}>
-                  {`${t('field_totalDue')}: ₹${(totals.amount - Number(paidAmount || 0)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
-                </Text>
-              ) : null}
-            </View>
-            <Text style={styles.addLink}>{isLocked ? t('btn_view') : t('btn_edit')}</Text>
+          <TouchableOpacity
+            style={styles.paymentSummaryRow}
+            onPress={() => navigation.navigate('PartyHistory', { type: 'farmer', id: line.farmerId })}
+          >
+            <Text style={type.body}>{t('btn_addPayment')}</Text>
+            <Text style={styles.addLink}>{`💰 ${t('nav_history')}`}</Text>
           </TouchableOpacity>
         ) : null}
 
-        <Modal visible={paymentModalOpen} animationType="slide" transparent onRequestClose={() => setPaymentModalOpen(false)}>
-          <View style={styles.modalBackdrop}>
-            <View style={styles.modalCard}>
-              <View style={styles.modalHeader}>
-                <Text style={type.h2}>{t('section_farmerPayment')}</Text>
-                <TouchableOpacity onPress={() => setPaymentModalOpen(false)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                  <Text style={{ fontSize: 18, fontWeight: '700', color: colors.textMuted }}>{'✕'}</Text>
-                </TouchableOpacity>
-              </View>
-              {!isLocked ? (
-                <>
-                  <Text style={[type.label, { marginBottom: 6 }]}>{t('field_paymentMode')}</Text>
-                  <ChoiceChips
-                    options={['Cash', 'Online', 'Cheque', t('btn_fullPaid')]}
-                    value={paymentMode}
-                    onChange={(v) => {
-                      if (v === t('btn_fullPaid')) {
-                        setPaidAmount(String(totals.amount));
-                        if (!paymentMode) setPaymentMode('Cash');
-                      } else {
-                        setPaymentMode(v);
-                      }
-                    }}
-                  />
-                  <View style={{ marginTop: spacing.sm }}>
-                    <LabeledInput
-                      label={t('field_paidGiven')}
-                      value={paidAmount}
-                      onChangeText={setPaidAmount}
-                      keyboardType="numeric"
-                    />
-                  </View>
-                  <LabeledInput
-                    label={t('field_paymentNote')}
-                    value={paymentNote}
-                    onChangeText={setPaymentNote}
-                    placeholder={t('field_paymentNoteHint')}
-                  />
-                  {Number(paidAmount || 0) < totals.amount ? (
-                    <Text style={{ color: colors.danger, fontSize: 12, marginTop: 4 }}>
-                      {`${t('field_totalDue')}: ₹${(totals.amount - Number(paidAmount || 0)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
-                    </Text>
-                  ) : null}
-                </>
-              ) : (
-                <>
-                  <Text style={type.body}>
-                    {paymentMode} · ₹{Number(paidAmount || 0).toFixed(2)}
-                  </Text>
-                  {paymentNote ? (
-                    <Text style={[type.small, { color: colors.textMuted, marginTop: 2 }]}>{paymentNote}</Text>
-                  ) : null}
-                </>
-              )}
-              <TouchableOpacity style={styles.modalDoneBtn} onPress={() => setPaymentModalOpen(false)}>
-                <Text style={styles.addPartyBtnText}>{t('btn_done')}</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </Modal>
-
-        {!isLocked ? <PrimaryButton title={t('btn_saveLoading')} onPress={savePayment} /> : null}
+        {!isLocked ? <PrimaryButton title={t('btn_saveLoading')} onPress={() => navigation.goBack()} /> : null}
       </KeyboardAwareScrollView>
     </SafeAreaView>
   );
@@ -659,25 +576,5 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     borderRadius: 10,
     padding: spacing.md,
-  },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.4)',
-    justifyContent: 'center',
-    padding: spacing.lg,
-  },
-  modalCard: {
-    backgroundColor: colors.card,
-    borderRadius: 12,
-    padding: spacing.lg,
-  },
-  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.sm },
-  modalDoneBtn: {
-    alignSelf: 'stretch',
-    backgroundColor: colors.accent,
-    borderRadius: 8,
-    paddingVertical: 10,
-    alignItems: 'center',
-    marginTop: spacing.md,
   },
 });

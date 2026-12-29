@@ -189,4 +189,5 @@ export const STATUS_LABELS = {
   transit: { text: 'Transit', tone: 'warning' },
   delivered: { text: 'Delivered', tone: 'success' },
   settled: { text: 'Settled', tone: 'success' },
+  cancelled: { text: 'Cancelled', tone: 'danger' },
 };

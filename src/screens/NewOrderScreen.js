@@ -112,15 +112,20 @@ export function PartyPicker({
                         keyboardType="numeric"
                       />
                     </View>
-                    <View style={{ flex: 1 }}>
-                      <LabeledInput
-                        label={t('field_expectedWeightKg')}
-                        value={expectedFor(item.id)}
-                        onChangeText={(v) => onExpectedChange(item.id, v)}
-                        keyboardType="numeric"
-                        placeholder={t('field_expectedHint')}
-                      />
-                    </View>
+                    {/* Expected weight is a kg-only concept — a hint for
+                        staff about how much LOAD (in kg) to expect — so it
+                        makes no sense on a piece-rate party. */}
+                    {unitFor(item.id) !== 'piece' ? (
+                      <View style={{ flex: 1 }}>
+                        <LabeledInput
+                          label={t('field_expectedWeightKg')}
+                          value={expectedFor(item.id)}
+                          onChangeText={(v) => onExpectedChange(item.id, v)}
+                          keyboardType="numeric"
+                          placeholder={t('field_expectedHint')}
+                        />
+                      </View>
+                    ) : null}
                   </View>
                   <ChoiceChips
                     options={['Kg', 'Piece']}
@@ -492,6 +497,20 @@ export default function NewOrderScreen({ route, navigation }) {
 
   const setMapValue = (setFn) => (id, value) => setFn((prev) => ({ ...prev, [id]: value }));
 
+  // A new party (no unit chosen for it yet) defaults to whichever unit
+  // most of this side's OTHER parties already use, instead of always
+  // hardcoding 'kg' — a trader adding a 3rd farmer to an order where the
+  // first two are piece-priced almost certainly meant piece too, not kg.
+  // Order totals (AppContext's orderTotals) can only cleanly measure
+  // shortage/avg-rate in ONE unit per side, so reducing accidental
+  // mixing here matters even though a trader can still explicitly pick
+  // a different unit per party.
+  const pickDominantUnit = (unitsObj) => {
+    const vals = Object.values(unitsObj).filter(Boolean);
+    if (vals.length === 0) return 'kg';
+    return vals.filter((v) => v === 'piece').length > vals.length / 2 ? 'piece' : 'kg';
+  };
+
   const activeStaff = staff.filter((s) => s.active !== false);
   const activeFarmers = farmers.filter((f) => !f.archived);
   const activeCustomers = customers.filter((c) => !c.archived);
@@ -510,12 +529,16 @@ export default function NewOrderScreen({ route, navigation }) {
       const f = farmers.find((x) => x.id === id);
       const existing = existingOrder?.farmerLines.find((l) => l.farmerId === id);
       const subFarmers = (farmerSubFarmers[id] || []).filter((sf) => sf.name.trim() || sf.location.trim());
+      const farmerRateUnit = farmerUnits[id] || pickDominantUnit(farmerUnits);
       return {
         ...(existing || { weighings: [], paymentMode: 'cash', paidAmount: 0 }),
         farmerId: id,
         rate: farmerRates[id] !== undefined ? Number(farmerRates[id]) : f.defaultRate,
-        rateUnit: farmerUnits[id] || 'kg',
-        expectedWeightKg: farmerExpected[id] ? Number(farmerExpected[id]) : null,
+        rateUnit: farmerRateUnit,
+        // Expected weight is a kg-only concept (a hint for staff about how
+        // much LOAD to expect) — cleared for a piece-rate party rather than
+        // keeping a stale value around from before it was switched to piece.
+        expectedWeightKg: farmerRateUnit === 'piece' ? null : farmerExpected[id] ? Number(farmerExpected[id]) : null,
         birdType: farmerBirdTypes[id] || birdType,
         subFarmers,
         // Mirrored from the first row so older display code that still
@@ -530,12 +553,15 @@ export default function NewOrderScreen({ route, navigation }) {
       const c = customers.find((x) => x.id === id);
       const existing = existingOrder?.customerLines.find((l) => l.customerId === id);
       const subCustomers = (customerSubParties[id] || []).filter((sp) => sp.name.trim() || sp.location.trim());
+      const customerRateUnit = customerUnits[id] || pickDominantUnit(customerUnits);
       return {
         ...(existing || { weighings: [], paymentMode: 'cash', paidAmount: 0 }),
         customerId: id,
         rate: customerRates[id] !== undefined ? Number(customerRates[id]) : c.defaultRate,
-        rateUnit: customerUnits[id] || 'kg',
-        expectedWeightKg: customerExpected[id] ? Number(customerExpected[id]) : null,
+        rateUnit: customerRateUnit,
+        // Expected weight is a kg-only concept — cleared for a piece-rate
+        // party rather than keeping a stale value from before the switch.
+        expectedWeightKg: customerRateUnit === 'piece' ? null : customerExpected[id] ? Number(customerExpected[id]) : null,
         birdType: customerBirdTypes[id] || birdType,
         subCustomers,
         // Mirrored from the first row for older display code that still
@@ -596,7 +622,7 @@ export default function NewOrderScreen({ route, navigation }) {
           extraFieldLabel={t('field_area')}
           extraFieldKey="area"
           detail={farmerDetail}
-          unitFor={(id) => farmerUnits[id] || 'kg'}
+          unitFor={(id) => farmerUnits[id] || pickDominantUnit(farmerUnits)}
           onUnitChange={setMapValue(setFarmerUnits)}
           rateFor={(id) => farmerRates[id] ?? ''}
           onRateChange={setMapValue(setFarmerRates)}
@@ -618,7 +644,7 @@ export default function NewOrderScreen({ route, navigation }) {
           extraFieldLabel={t('field_address')}
           extraFieldKey="address"
           detail={customerDetail}
-          unitFor={(id) => customerUnits[id] || 'kg'}
+          unitFor={(id) => customerUnits[id] || pickDominantUnit(customerUnits)}
           onUnitChange={setMapValue(setCustomerUnits)}
           rateFor={(id) => customerRates[id] ?? ''}
           onRateChange={setMapValue(setCustomerRates)}

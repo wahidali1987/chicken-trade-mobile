@@ -28,6 +28,7 @@ import ExpensesScreen from './src/screens/ExpensesScreen';
 import VehicleScreen from './src/screens/VehicleScreen';
 import MortalityScreen from './src/screens/MortalityScreen';
 import AddReadingScreen from './src/screens/AddReadingScreen';
+import AddLameReadingScreen from './src/screens/AddLameReadingScreen';
 import StaffHomeScreen from './src/screens/StaffHomeScreen';
 import SummaryScreen from './src/screens/SummaryScreen';
 import ManageFarmersScreen from './src/screens/ManageFarmersScreen';
@@ -64,10 +65,16 @@ function sharedScreens(stack, t) {
         options={{ title: t('nav_deliveryWajan') }}
       />
       <stack.Screen name="AddReading" component={AddReadingScreen} options={{ title: t('nav_addReading') }} />
+      <stack.Screen name="AddLameReading" component={AddLameReadingScreen} options={{ title: t('nav_addLameReading') }} />
       <stack.Screen name="Expenses" component={ExpensesScreen} options={{ title: t('nav_expenses') }} />
       <stack.Screen name="Vehicle" component={VehicleScreen} options={{ title: t('nav_vehicle') }} />
       <stack.Screen name="Mortality" component={MortalityScreen} options={{ title: t('section_mortalityAndWeak') }} />
       <stack.Screen name="AddCustomer" component={ManageCustomersScreen} options={{ title: t('manage_addCustomer') }} />
+      {/* Reachable from Loading/Delivery Weighing's own "Payments" button
+          too, not just the Manage Farmers/Customers list — a payment is
+          now only ever added here, never inline on the weighing screen,
+          so every stack that can reach weighing must also reach this. */}
+      <stack.Screen name="PartyHistory" component={PartyHistoryScreen} options={{ title: t('nav_history') }} />
     </>
   );
 }
@@ -124,7 +131,6 @@ function FarmersStack() {
         component={ManageFarmersScreen}
         options={{ headerShown: false }}
       />
-      <Stack.Screen name="PartyHistory" component={PartyHistoryScreen} options={{ title: t('nav_history') }} />
       {sharedScreens(Stack, t)}
     </Stack.Navigator>
   );
@@ -139,7 +145,6 @@ function CustomersStack() {
         component={ManageCustomersScreen}
         options={{ headerShown: false }}
       />
-      <Stack.Screen name="PartyHistory" component={PartyHistoryScreen} options={{ title: t('nav_history') }} />
       {sharedScreens(Stack, t)}
     </Stack.Navigator>
   );

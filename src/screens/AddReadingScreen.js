@@ -52,7 +52,7 @@ export default function AddReadingScreen({ route }) {
     weakWeightKg: activeSubParty ? Number(activeSubParty.weakWeightKg || 0) : Number(line.weakWeightKg || 0),
     weakRate: activeSubParty ? Number(activeSubParty.weakRate || 0) : Number(line.weakRate || 0),
   };
-  const totals = lineTotals(groupLine, { additiveWeak: side === 'farmer' });
+  const totals = lineTotals(groupLine, { additiveWeak: true });
 
   const [pieces, setPieces] = useState('');
   const [weightKg, setWeightKg] = useState('');
@@ -107,7 +107,16 @@ export default function AddReadingScreen({ route }) {
           {`₹${groupRate.toFixed(2)}/${isPieceRate ? 'piece' : 'kg'}${groupBirdType ? ` · ${birdTypeLabel(groupBirdType)}` : ''}`}
         </Text>
         <Text style={[type.small, { marginTop: 2 }]}>
-          {`${totals.pieces} pc · ${Number(totals.weightKg || 0).toFixed(3)} kg · Avg ${totals.avgWeight.toFixed(3)} kg`}
+          {/* Weight is optional for a piece-rate group and often never
+              entered — showing "0.000 kg · Avg 0.000 kg" there looked
+              broken, so it's only shown when there actually is a weight
+              (always, for a kg-rate group; only if entered, for a
+              piece-rate one). */}
+          {`${totals.pieces} pc${
+            !isPieceRate || totals.weightKg > 0
+              ? ` · ${Number(totals.weightKg || 0).toFixed(3)} kg · Avg ${totals.avgWeight.toFixed(3)} kg`
+              : ''
+          }`}
         </Text>
       </View>
 
@@ -174,9 +183,11 @@ export default function AddReadingScreen({ route }) {
               <View style={styles.readingRow}>
                 <Text style={type.small}>{i + 1}</Text>
                 <Text style={[type.body, w.pieces < 0 && { color: colors.danger, fontWeight: '700' }]}>{w.pieces} pc</Text>
-                <Text style={[type.body, w.weightKg < 0 && { color: colors.danger, fontWeight: '700' }]}>
-                  {Number(w.weightKg || 0).toFixed(3)} kg
-                </Text>
+                {!isPieceRate || Number(w.weightKg || 0) !== 0 ? (
+                  <Text style={[type.body, w.weightKg < 0 && { color: colors.danger, fontWeight: '700' }]}>
+                    {Number(w.weightKg || 0).toFixed(3)} kg
+                  </Text>
+                ) : null}
                 {w.createdAt ? (
                   <Text style={[type.small, { color: colors.textMuted }]}>
                     {new Date(w.createdAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}

@@ -51,17 +51,34 @@ function AddPartyModal({ visible, onClose, order, side }) {
   const toggle = (id) => setIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   const setMapValue = (setFn) => (id, value) => setFn((prev) => ({ ...prev, [id]: value }));
 
+  // A newly-added party (no unit chosen for it yet) defaults to whichever
+  // unit the order's EXISTING lines on this side already use, instead of
+  // always hardcoding 'kg' — adding a 3rd farmer to an order where the
+  // first two are piece-priced almost certainly means piece too. Order
+  // totals (AppContext's orderTotals) can only cleanly measure shortage/
+  // avg-rate in ONE unit per side, so reducing accidental mixing here
+  // matters even though a trader can still explicitly pick a different
+  // unit for this one party.
+  const dominantUnit = (() => {
+    const vals = Object.values(units).filter(Boolean);
+    if (vals.length === 0) return 'kg';
+    return vals.filter((v) => v === 'piece').length > vals.length / 2 ? 'piece' : 'kg';
+  })();
+
   const save = () => {
     const lines = ids.map((id) => {
       const party = items.find((x) => x.id === id);
       const existing = existingLines.find((l) => l[idKey] === id);
       const subs = (subParties[id] || []).filter((sp) => sp.name.trim() || sp.location.trim());
+      const lineRateUnit = units[id] || dominantUnit;
       const base = {
         ...(existing || { weighings: [], paymentMode: 'cash', paidAmount: 0 }),
         [idKey]: id,
         rate: rates[id] !== undefined ? Number(rates[id]) : party.defaultRate,
-        rateUnit: units[id] || 'kg',
-        expectedWeightKg: expected[id] ? Number(expected[id]) : null,
+        rateUnit: lineRateUnit,
+        // Expected weight is a kg-only concept — cleared for a piece-rate
+        // party rather than keeping a stale value from before the switch.
+        expectedWeightKg: lineRateUnit === 'piece' ? null : expected[id] ? Number(expected[id]) : null,
         birdType: birdTypeMap[id] || order.birdType,
         location: subs[0]?.location?.trim() || '',
       };
@@ -96,7 +113,7 @@ function AddPartyModal({ visible, onClose, order, side }) {
             extraFieldLabel={side === 'farmer' ? t('field_area') : t('field_address')}
             extraFieldKey={side === 'farmer' ? 'area' : 'address'}
             detail={side === 'farmer' ? farmerDetail : customerDetail}
-            unitFor={(id) => units[id] || 'kg'}
+            unitFor={(id) => units[id] || dominantUnit}
             onUnitChange={setMapValue(setUnits)}
             rateFor={(id) => rates[id] ?? ''}
             onRateChange={setMapValue(setRates)}
@@ -246,6 +263,13 @@ export default function OrderDetailScreen({ route, navigation }) {
 
   const canSee = (key) => isTrader || staffVisibility[key];
   const tot = orderTotals(order);
+  // A party's own bird type (set per-farmer/customer in New/Edit Order)
+  // can override the order's default — so an order mixing e.g. Sonali and
+  // Broiler across its parties shouldn't just show the default pill here;
+  // show every distinct bird type actually used.
+  const orderBirdTypes = Array.from(
+    new Set([...order.farmerLines, ...order.customerLines].map((l) => l.birdType || order.birdType).filter(Boolean))
+  );
   const statusLabel = (code) => t(`status_${code}`);
   const farmerName = (id) => farmers.find((f) => f.id === id)?.name || '?';
   const customerName = (id) => customers.find((c) => c.id === id)?.name || '?';
@@ -267,15 +291,16 @@ export default function OrderDetailScreen({ route, navigation }) {
     const canSeeRate = side === 'farmer' ? canSee('loadingRate') : canSee('unloadingRate');
     const canSeeDue = side === 'farmer' ? false : canSee('customerDue');
     return lines.flatMap((line, i) => {
+      const isPieceRate = line.rateUnit === 'piece';
       const mainLine = { ...line, weighings: line.weighings.filter((w) => !w.subFarmerId) };
-      const mainTotals = lineTotals(mainLine, { additiveWeak: side === 'farmer' });
+      const mainTotals = lineTotals(mainLine, { additiveWeak: true });
       // `paidAmount` is recorded once for the WHOLE line (main + every
       // sub-party combined) — subtracting it from just the main portion's
       // own amount would show a wrong (and wildly different) "due" on
       // this one row. Due only means anything at the whole-line level, so
       // it's computed from the real full line here and shown once, on
       // this main row.
-      const fullLineDue = lineTotals(line, { additiveWeak: side === 'farmer' }).due;
+      const fullLineDue = lineTotals(line, { additiveWeak: true }).due;
       const namedSubParties = (line[subKey] || []).filter((sp) => sp.name);
       const rows = [
         {
@@ -288,11 +313,13 @@ export default function OrderDetailScreen({ route, navigation }) {
             (placeFor(line) ? `📍${placeFor(line)} · ` : '') +
             (line.companyFarmerName ? `🏭 ${line.companyFarmerName} · ` : '') +
             (mainLine.weighings.length
-              ? `${mainTotals.pieces} pc · ${Number(mainTotals.weightKg || 0).toFixed(3)} kg · avg ${mainTotals.avgWeight.toFixed(3)} kg`
+              ? !isPieceRate || mainTotals.weightKg > 0
+                ? `${mainTotals.pieces} pc · ${Number(mainTotals.weightKg || 0).toFixed(3)} kg · avg ${mainTotals.avgWeight.toFixed(3)} kg`
+                : `${mainTotals.pieces} pc`
               : t('note_noWeighing')) +
             (canSeeDue && line.weighings.length ? ` · due ₹${fullLineDue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '') +
             (canSeeRate ? ` · ₹${Number(line.rate || 0).toFixed(2)}/${line.rateUnit === 'piece' ? 'piece' : 'kg'}` : '') +
-            (line.expectedWeightKg ? ` · expected ~${Number(line.expectedWeightKg).toFixed(3)} kg` : ''),
+            (!isPieceRate && line.expectedWeightKg ? ` · expected ~${Number(line.expectedWeightKg).toFixed(3)} kg` : ''),
           done: mainLine.weighings.length > 0,
           lineIndex: i,
           child: false,
@@ -300,24 +327,51 @@ export default function OrderDetailScreen({ route, navigation }) {
           weightKg: mainTotals.weightKg,
           rate: Number(line.rate || 0),
           amount: mainTotals.amount,
+          // The row's own weight/rate/amount below are the FRESH-only
+          // portion (normalQuantity × rate = normalAmount) — a lame/weak
+          // portion is priced at its own weakRate, not this rate, so it's
+          // rendered as its OWN separate row (same pattern) that ADDS on
+          // top, rather than being blended into one row whose "pieces ×
+          // rate" wouldn't match its total.
+          normalQuantity: mainTotals.normalQuantity,
+          normalAmount: mainTotals.normalAmount,
+          weakQuantity: mainTotals.weakQuantity,
+          weakRate: mainTotals.weakRate,
+          weakAmount: mainTotals.weakAmount,
+          // Each lame/weak batch can have its OWN rate (a trader selling
+          // some lame birds to one buyer and the rest to another, at
+          // different rates) — kept as its own list so the P&L can show
+          // one row per batch instead of blending them into one rate.
+          weakBatches: mainTotals.weakBatches,
+          isPieceRate,
           birdType: line.birdType || order.birdType,
         },
       ];
       namedSubParties.forEach((sp) => {
-        const bucket = subFarmerTotals(line, { additiveWeak: side === 'farmer' }).find((b) => b.subFarmerId === sp.id) || {
+        const bucket = subFarmerTotals(line, { additiveWeak: true }).find((b) => b.subFarmerId === sp.id) || {
           pieces: 0,
           weightKg: 0,
           avgWeight: 0,
           rate: Number(sp.rate) > 0 ? Number(sp.rate) : Number(line.rate || 0),
           amount: 0,
           due: 0,
+          weakPieces: 0,
+          weakWeightKg: 0,
+          weakQuantity: 0,
+          weakRate: 0,
+          weakAmount: 0,
+          weakBatches: [],
+          normalQuantity: 0,
+          normalAmount: 0,
         };
         rows.push({
           key: `${line[idKey]}-${sp.id}`,
           label: sp.name + (sp.birdType ? ` · ${birdTypeLabel(sp.birdType)}` : ''),
           sub:
             (bucket.pieces > 0
-              ? `${bucket.pieces} pc · ${Number(bucket.weightKg || 0).toFixed(3)} kg · avg ${bucket.avgWeight.toFixed(3)} kg`
+              ? !isPieceRate || bucket.weightKg > 0
+                ? `${bucket.pieces} pc · ${Number(bucket.weightKg || 0).toFixed(3)} kg · avg ${bucket.avgWeight.toFixed(3)} kg`
+                : `${bucket.pieces} pc`
               : t('note_noWeighing')) +
             (canSeeRate ? ` · ₹${bucket.rate.toFixed(2)}/${line.rateUnit === 'piece' ? 'piece' : 'kg'}` : '') +
             (canSeeRate && bucket.amount > 0 ? ` · ₹${bucket.amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ''),
@@ -328,6 +382,13 @@ export default function OrderDetailScreen({ route, navigation }) {
           weightKg: bucket.weightKg,
           rate: bucket.rate,
           amount: bucket.amount,
+          normalQuantity: bucket.normalQuantity,
+          normalAmount: bucket.normalAmount,
+          weakQuantity: bucket.weakQuantity,
+          weakRate: bucket.weakRate,
+          weakAmount: bucket.weakAmount,
+          weakBatches: bucket.weakBatches,
+          isPieceRate,
           birdType: sp.birdType || line.birdType || order.birdType,
         });
       });
@@ -405,7 +466,9 @@ export default function OrderDetailScreen({ route, navigation }) {
               text={statusLabel(order.status)}
               tone={(STATUS_LABELS[order.status] || STATUS_LABELS.new).tone}
             />
-            {order.birdType ? <Pill text={birdTypeLabel(order.birdType)} tone="default" /> : null}
+            {orderBirdTypes.map((bt) => (
+              <Pill key={bt} text={birdTypeLabel(bt)} tone="default" />
+            ))}
           </View>
         </View>
 
@@ -574,15 +637,32 @@ export default function OrderDetailScreen({ route, navigation }) {
             <CalcHeader />
             <Text style={[type.label, { marginBottom: 4 }]}>{t('row_pickupWeight')}</Text>
             {farmerPnlRows.map((r) => (
-              <CalcRow
-                key={r.key}
-                label={`${r.pieces} pc${r.birdType ? ` · ${birdTypeLabel(r.birdType)}` : ''}`}
-                labelSmall
-                weight={tot.pickupUnit === 'piece' ? `${r.pieces} pc` : `${Number(r.weightKg || 0).toFixed(3)} kg`}
-                rate={`₹${r.rate.toFixed(2)}`}
-                amount={`₹${r.amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
-                bold={r.isSubtotal}
-              />
+              // A lame/weak portion is priced at its OWN rate, not this
+              // row's rate — rendered as its own row right below (same
+              // "qty × rate = amount" shape) so it visibly ADDS to the
+              // fresh portion instead of being blended into one row whose
+              // numbers wouldn't multiply out to its own total.
+              <React.Fragment key={r.key}>
+                <CalcRow
+                  label={`${r.isPieceRate ? r.normalQuantity : r.pieces} pc`}
+                  sublabel={r.birdType ? birdTypeLabel(r.birdType) : undefined}
+                  labelSmall
+                  weight={tot.pickupUnit === 'piece' ? `${r.normalQuantity} pc` : `${Number(r.normalQuantity || 0).toFixed(3)} kg`}
+                  rate={`₹${r.rate.toFixed(2)}`}
+                  amount={`₹${r.normalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                  bold={r.isSubtotal}
+                />
+                {(r.weakBatches || []).map((wb, wi) => (
+                  <CalcRow
+                    key={wb.id ?? wi}
+                    label={`↳ ${t('row_weakBirdAmount')}${r.weakBatches.length > 1 ? ` #${wi + 1}` : ''}`}
+                    labelSmall
+                    weight={tot.pickupUnit === 'piece' ? `${wb.pieces} pc` : `${Number(wb.weightKg || 0).toFixed(3)} kg`}
+                    rate={`₹${wb.rate.toFixed(2)}`}
+                    amount={`₹${wb.amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                  />
+                ))}
+              </React.Fragment>
             ))}
             <View style={styles.divider} />
             <CalcRow
@@ -594,15 +674,32 @@ export default function OrderDetailScreen({ route, navigation }) {
             <View style={styles.divider} />
             <Text style={[type.label, { marginBottom: 4 }]}>{t('row_deliveryWeight')}</Text>
             {customerPnlRows.map((r) => (
-              <CalcRow
-                key={r.key}
-                label={`${r.pieces} pc${r.birdType ? ` · ${birdTypeLabel(r.birdType)}` : ''}`}
-                labelSmall
-                weight={tot.deliveryUnit === 'piece' ? `${r.pieces} pc` : `${Number(r.weightKg || 0).toFixed(3)} kg`}
-                rate={`₹${r.rate.toFixed(2)}`}
-                amount={`₹${r.amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
-                bold={r.isSubtotal}
-              />
+              // A lame/weak portion is priced at its OWN rate, not this
+              // row's rate — rendered as its own row right below (same
+              // "qty × rate = amount" shape) so it visibly ADDS to the
+              // fresh portion instead of being blended into one row whose
+              // numbers wouldn't multiply out to its own total.
+              <React.Fragment key={r.key}>
+                <CalcRow
+                  label={`${r.isPieceRate ? r.normalQuantity : r.pieces} pc`}
+                  sublabel={r.birdType ? birdTypeLabel(r.birdType) : undefined}
+                  labelSmall
+                  weight={tot.deliveryUnit === 'piece' ? `${r.normalQuantity} pc` : `${Number(r.normalQuantity || 0).toFixed(3)} kg`}
+                  rate={`₹${r.rate.toFixed(2)}`}
+                  amount={`₹${r.normalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                  bold={r.isSubtotal}
+                />
+                {(r.weakBatches || []).map((wb, wi) => (
+                  <CalcRow
+                    key={wb.id ?? wi}
+                    label={`↳ ${t('row_weakBirdAmount')}${r.weakBatches.length > 1 ? ` #${wi + 1}` : ''}`}
+                    labelSmall
+                    weight={tot.deliveryUnit === 'piece' ? `${wb.pieces} pc` : `${Number(wb.weightKg || 0).toFixed(3)} kg`}
+                    rate={`₹${wb.rate.toFixed(2)}`}
+                    amount={`₹${wb.amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                  />
+                ))}
+              </React.Fragment>
             ))}
             <View style={styles.divider} />
             <CalcRow
@@ -611,15 +708,6 @@ export default function OrderDetailScreen({ route, navigation }) {
               amount={`₹${(tot.normalDeliveryAmount + tot.weakAmountTotal).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
               bold
             />
-            {tot.weakWeightKgTotal > 0 || tot.weakPiecesTotal > 0 ? (
-              <CalcRow
-                label={t('row_weakBirdAmount')}
-                sublabel={tot.deliveryUnit === 'piece' ? `${Number(tot.weakWeightKgTotal || 0).toFixed(3)} kg` : `${tot.weakPiecesTotal} pc`}
-                weight={tot.deliveryUnit === 'piece' ? `${tot.weakPiecesTotal} pc` : `${Number(tot.weakWeightKgTotal || 0).toFixed(3)} kg`}
-                rate={`₹${tot.avgWeakRate.toFixed(2)}`}
-                amount={`₹${tot.weakAmountTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
-              />
-            ) : null}
             {tot.rejectedWeakWeightKg > 0 ? (
               <CalcRow
                 label={t('row_weakBirdAmount')}
@@ -668,6 +756,11 @@ export default function OrderDetailScreen({ route, navigation }) {
         {canSee('shortage') ? (
           <Card>
             <SectionHeading icon="📉">{t('section_shortageDetail')}</SectionHeading>
+            {tot.farmerUnitsMixed || tot.customerUnitsMixed || tot.shortageUnitMismatch ? (
+              <View style={{ backgroundColor: colors.warningBg, borderRadius: radius.sm, padding: spacing.sm, marginBottom: spacing.sm }}>
+                <Text style={{ color: colors.warning, fontSize: 12, fontWeight: '600' }}>{t('warning_unitsMixed')}</Text>
+              </View>
+            ) : null}
             <CalcHeader />
             <CalcRow
               label={t('row_otherShortage')}

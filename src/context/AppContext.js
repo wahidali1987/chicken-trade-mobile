@@ -37,7 +37,12 @@ const APP_LOCK_CONFIG_KEY = 'app_lock_enabled';
 
 const AppContext = createContext(null);
 
-export const STATUS_FLOW = ['new', 'loading', 'transit', 'delivered', 'settled'];
+// 'cancelled' is a side-exit, not a forward step (an order never
+// "progresses" to it the way it moves new→loading→...→settled) — it's
+// just tacked on at the end so it shows up as one more tappable chip in
+// OrderDetailScreen's flat status row and in the order-list status
+// filter, without needing its own separate UI/filter plumbing.
+export const STATUS_FLOW = ['new', 'loading', 'transit', 'delivered', 'settled', 'cancelled'];
 
 function loadCachedSession() {
   const raw = getConfig(SESSION_CONFIG_KEY);
@@ -787,8 +792,24 @@ export function AppProvider({ children }) {
     const { data, error } = await supabase.functions.invoke('create-staff', {
       body: { name: s.name, mobile: s.mobile, role: s.role, password: s.password },
     });
-    if (error || data?.error) {
-      throw new Error(data?.error || error.message);
+    if (error) {
+      // On a non-2xx response, supabase-js leaves `data` null and gives
+      // back only a generic "Edge Function returned a non-2xx status
+      // code" — the function's own {error: "..."} body (the actually
+      // useful message) is sitting unread on error.context, a Response
+      // object, so it has to be parsed out explicitly.
+      let message = error.message;
+      try {
+        const body = await error.context?.json();
+        if (body?.error) message = body.error;
+      } catch {
+        // Body wasn't JSON (or already consumed) — fall back to the
+        // generic message rather than leaving the Alert blank.
+      }
+      throw new Error(message);
+    }
+    if (data?.error) {
+      throw new Error(data.error);
     }
     const created = {
       id: data.staff.id,
@@ -1353,35 +1374,74 @@ export function AppProvider({ children }) {
   );
 
   // ---- calculation helpers ----
-  // `weakPieces`/`weakWeightKg`/`weakRate` are an optional second price
-  // tier within the same delivery — some delivered birds turn out
-  // weak/unstable and the customer only pays a lower rate for that
-  // portion. They're a SUBSET of the total weighed (not extra on top),
-  // so the "normal" portion is whatever's left after removing the weak
-  // share, and the two portions are priced and summed separately.
-  // `additiveWeak`: delivery-side "weak" birds are a subset of what was
-  // actually weighed into the dhaar reading (the whole delivered batch
-  // gets weighed together, then some of it turns out weak and is billed
-  // at a lower rate) — so the weak portion is carved OUT of the reading
-  // total. Loading-side "lame bird" is the opposite: it's a separate
-  // purchase from the farmer at its own rate, never weighed into the
-  // normal dhaar readings at all — so it needs to be added ON TOP of the
-  // reading total instead of subtracted from it. Same shape of fields
-  // either way, just whether weak/lame counts inside or outside `pieces`.
-  const lineTotals = (line, { additiveWeak = false } = {}) => {
+  // `weakPieces`/`weakWeightKg`/`weakRate` used to be a single second
+  // price tier per line/sub-party (some birds turn out weak/unstable and
+  // are billed at a lower rate). In practice a trader can end up with
+  // MORE than one such batch on the very same party — e.g. a few lame
+  // birds go to one buyer at one rate, a few more to someone else at a
+  // different rate — so that single tier is now an array, `weakBatches`:
+  // `[{id, pieces, weightKg, rate}, ...]`. An order saved before this
+  // existed only has the old single `weakPieces`/`weakWeightKg`/
+  // `weakRate` fields — resolveWeakBatches folds those into a single
+  // "legacy" batch so every caller can just read `weakBatches` and never
+  // special-case old data.
+  const resolveWeakBatches = (entity, isPieceRate) => {
+    const raw =
+      Array.isArray(entity?.weakBatches) && entity.weakBatches.length > 0
+        ? entity.weakBatches
+        : Number(entity?.weakPieces || 0) > 0 || Number(entity?.weakWeightKg || 0) > 0
+          ? [{ id: 'legacy', pieces: Number(entity.weakPieces || 0), weightKg: Number(entity.weakWeightKg || 0), rate: Number(entity.weakRate || 0) }]
+          : [];
+    return raw.map((b) => {
+      const pieces = Number(b.pieces || 0);
+      const weightKg = Number(b.weightKg || 0);
+      const rate = Number(b.rate || 0);
+      const quantity = isPieceRate ? pieces : weightKg;
+      return { id: b.id, pieces, weightKg, rate, quantity, amount: quantity * rate };
+    });
+  };
+
+  // A line's payment used to be one fixed {paymentMode, paidAmount,
+  // paymentNote} — a trader often collects it across more than one visit,
+  // part cash and part UPI/online, so it's now a list, `payments`
+  // (`[{id, mode, amount, note}, ...]`). An order saved before this
+  // existed only has the old single fields, folded into one "legacy"
+  // entry here so it keeps showing/editing in place.
+  const resolvePayments = (line) => {
+    if (Array.isArray(line?.payments) && line.payments.length > 0) return line.payments;
+    if (Number(line?.paidAmount || 0) > 0) {
+      return [{ id: 'legacy', mode: line.paymentMode || 'Cash', amount: Number(line.paidAmount || 0), note: line.paymentNote || '' }];
+    }
+    return [];
+  };
+
+  // Fresh and weak/lame are always recorded as two SEPARATE readings
+  // (the trader weighs/counts them apart, never one combined reading
+  // later split into a subset) — so weak/lame is always additive, ON
+  // TOP of the normal reading total, on both the loading (farmer) and
+  // delivery (customer) side alike. `additiveWeak` is always true in
+  // practice; the parameter stays (default false) only so callers are
+  // explicit about it rather than relying on a hidden default.
+  const lineTotals = (line, { additiveWeak = true } = {}) => {
     const readingPieces = line.weighings.reduce((s, w) => s + Number(w.pieces || 0), 0);
     const readingWeightKg = line.weighings.reduce((s, w) => s + Number(w.weightKg || 0), 0);
-    const weakPieces = Number(line.weakPieces || 0);
-    const weakWeightKg = Number(line.weakWeightKg || 0);
-    const weakRate = Number(line.weakRate || 0);
+    const isPieceRate = line.rateUnit === 'piece';
+    const weakBatches = resolveWeakBatches(line, isPieceRate);
+    const weakPieces = weakBatches.reduce((s, b) => s + b.pieces, 0);
+    const weakWeightKg = weakBatches.reduce((s, b) => s + b.weightKg, 0);
+    const weakAmountFromBatches = weakBatches.reduce((s, b) => s + b.amount, 0);
 
     const normalPieces = additiveWeak ? readingPieces : Math.max(0, readingPieces - weakPieces);
     const normalWeightKg = additiveWeak ? readingWeightKg : Math.max(0, readingWeightKg - weakWeightKg);
     const pieces = additiveWeak ? readingPieces + weakPieces : readingPieces;
     const weightKg = additiveWeak ? readingWeightKg + weakWeightKg : readingWeightKg;
-    const isPieceRate = line.rateUnit === 'piece';
     const normalQuantity = isPieceRate ? normalPieces : normalWeightKg;
     const weakQuantity = isPieceRate ? weakPieces : weakWeightKg;
+    // A single back-compat "rate" for callers that only want one number
+    // (e.g. a receipt line that shows "₹X/kg") — the real per-batch rates
+    // live in weakBatches itself for anything that needs the full detail.
+    const weakRate = weakQuantity > 0 ? weakAmountFromBatches / weakQuantity : weakBatches[0]?.rate || 0;
+    const weakHasMixedRates = weakBatches.length > 1 && weakBatches.some((b) => b.rate !== weakBatches[0].rate);
 
     // Readings tagged to a sub-farmer/sub-customer that has ITS OWN rate
     // (see addSubParty) are billed separately at that rate instead of
@@ -1432,25 +1492,32 @@ export function AppProvider({ children }) {
     // portion above, just scoped to that one group's own quantity/rate.
     const ratedAmount = Object.values(ratedBuckets).reduce((sum, b) => {
       const sp = b.subFarmerId && subParties.find((s) => s.id === b.subFarmerId);
-      const bWeakPieces = Number(sp?.weakPieces || 0);
-      const bWeakWeightKg = Number(sp?.weakWeightKg || 0);
-      const bWeakRate = Number(sp?.weakRate || 0);
+      const bWeakBatches = resolveWeakBatches(sp, isPieceRate);
+      const bWeakQuantity = bWeakBatches.reduce((s, wb) => s + wb.quantity, 0);
+      const bWeakAmount = bWeakBatches.reduce((s, wb) => s + wb.amount, 0);
       const bQuantity = isPieceRate ? b.pieces : b.weightKg;
-      const bWeakQuantity = isPieceRate ? bWeakPieces : bWeakWeightKg;
       const bNormalQuantity = additiveWeak ? bQuantity : Math.max(0, bQuantity - bWeakQuantity);
       const bNormalAmount = bNormalQuantity * b.rate;
-      const bWeakAmount = bWeakQuantity * bWeakRate;
       return sum + bNormalAmount + bWeakAmount;
     }, 0);
     const normalAmount = pooledNormalAmount + ratedAmount;
 
-    const weakAmount = weakQuantity * weakRate;
+    const weakAmount = weakAmountFromBatches;
     // What the weak portion would have earned at the normal rate, minus
     // what it actually earned — the revenue given up by discounting it.
     const weakLoss = weakQuantity * Number(line.rate || 0) - weakAmount;
     const amount = normalAmount + weakAmount;
     const avgWeight = pieces > 0 ? weightKg / pieces : 0;
-    const due = amount - Number(line.paidAmount || 0);
+    // A line's payment used to be one fixed mode/amount/note — but a
+    // trader often collects it in more than one go, part cash and part
+    // UPI/online, so it's now a list, `payments`. An order saved before
+    // this existed only has the old single paymentMode/paidAmount/
+    // paymentNote — resolvePayments folds that into a single "legacy"
+    // entry so it still shows up and nothing silently loses money already
+    // recorded.
+    const payments = resolvePayments(line);
+    const paidAmount = payments.reduce((s, p) => s + Number(p.amount || 0), 0);
+    const due = amount - paidAmount;
     // Blended per-unit rate across pooled + rated portions — for display
     // (e.g. Party History's ledger row) where a single "rate" column has
     // to summarize an order that may actually be billed at several rates.
@@ -1458,14 +1525,22 @@ export function AppProvider({ children }) {
     return {
       pieces,
       weightKg,
+      normalPieces,
       normalWeightKg,
+      normalQuantity,
       normalAmount,
       weakPieces,
       weakWeightKg,
+      weakQuantity,
+      weakRate,
       weakAmount,
       weakLoss,
+      weakBatches,
+      weakHasMixedRates,
       amount,
       avgWeight,
+      payments,
+      paidAmount,
       due,
       effectiveRate,
     };
@@ -1479,7 +1554,7 @@ export function AppProvider({ children }) {
   // "+ Add new farmer/customer (different rate)"). Readings with no
   // subFarmerId (the common case) land in a single `null`-keyed
   // "unassigned" bucket, billed at the line's own rate.
-  const subFarmerTotals = (line, { additiveWeak = false } = {}) => {
+  const subFarmerTotals = (line, { additiveWeak = true } = {}) => {
     const subParties = line.subFarmers || line.subCustomers || [];
     const isPieceRate = line.rateUnit === 'piece';
     const buckets = {};
@@ -1492,17 +1567,19 @@ export function AppProvider({ children }) {
     return Object.values(buckets).map((b) => {
       const sp = b.subFarmerId && subParties.find((s) => s.id === b.subFarmerId);
       const rate = sp && Number(sp.rate) > 0 ? Number(sp.rate) : Number(line.rate || 0);
-      // A named sub-party can carry its own lame/weak-bird tier (see
-      // updateSubParty) — same shape as the line's own weakPieces/
-      // weakWeightKg/weakRate, just scoped to this one group.
-      const weakPieces = Number(sp?.weakPieces || 0);
-      const weakWeightKg = Number(sp?.weakWeightKg || 0);
-      const weakRate = Number(sp?.weakRate || 0);
+      // A named sub-party can carry its own lame/weak-bird batches (see
+      // updateSubParty/resolveWeakBatches) — same shape as the line's
+      // own weakBatches, just scoped to this one group.
+      const weakBatches = resolveWeakBatches(sp, isPieceRate);
+      const weakPieces = weakBatches.reduce((s, wb) => s + wb.pieces, 0);
+      const weakWeightKg = weakBatches.reduce((s, wb) => s + wb.weightKg, 0);
+      const weakAmount = weakBatches.reduce((s, wb) => s + wb.amount, 0);
       const quantity = isPieceRate ? b.pieces : b.weightKg;
       const weakQuantity = isPieceRate ? weakPieces : weakWeightKg;
+      const weakRate = weakQuantity > 0 ? weakAmount / weakQuantity : weakBatches[0]?.rate || 0;
+      const weakHasMixedRates = weakBatches.length > 1 && weakBatches.some((wb) => wb.rate !== weakBatches[0].rate);
       const normalQuantity = additiveWeak ? quantity : Math.max(0, quantity - weakQuantity);
       const normalAmount = normalQuantity * rate;
-      const weakAmount = weakQuantity * weakRate;
       return {
         ...b,
         avgWeight: b.pieces > 0 ? b.weightKg / b.pieces : 0,
@@ -1510,7 +1587,11 @@ export function AppProvider({ children }) {
         birdType: (sp && sp.birdType) || null,
         weakPieces,
         weakWeightKg,
+        weakQuantity,
         weakRate,
+        weakBatches,
+        weakHasMixedRates,
+        normalQuantity,
         normalAmount,
         weakAmount,
         amount: normalAmount + weakAmount,
@@ -1551,7 +1632,7 @@ export function AppProvider({ children }) {
   // subFarmerTotals) in place. Its readings stay tagged to it by id, so
   // this never touches them.
   const updateSubParty = useCallback(
-    (orderId, side, lineIndex, subPartyId, { name, location, rate, birdType, weakPieces, weakWeightKg, weakRate }) => {
+    (orderId, side, lineIndex, subPartyId, { name, location, rate, birdType, weakPieces, weakWeightKg, weakRate, weakBatches }) => {
       const key = side === 'farmer' ? 'farmerLines' : 'customerLines';
       const listKey = side === 'farmer' ? 'subFarmers' : 'subCustomers';
       updateOrder(orderId, (o) => {
@@ -1565,9 +1646,16 @@ export function AppProvider({ children }) {
                 location: location !== undefined ? location.trim() : sp.location,
                 rate: rate !== undefined ? Number(rate) || 0 : sp.rate,
                 birdType: birdType !== undefined ? birdType : sp.birdType,
+                // weakBatches (the current, multi-batch way of recording
+                // lame birds) takes over from the old single
+                // weakPieces/weakWeightKg/weakRate fields once set —
+                // resolveWeakBatches only falls back to those old fields
+                // when weakBatches is missing/empty, so passing an empty
+                // array here (all batches removed) must still win.
                 weakPieces: weakPieces !== undefined ? Number(weakPieces) || 0 : sp.weakPieces,
                 weakWeightKg: weakWeightKg !== undefined ? Number(weakWeightKg) || 0 : sp.weakWeightKg,
                 weakRate: weakRate !== undefined ? Number(weakRate) || 0 : sp.weakRate,
+                weakBatches: weakBatches !== undefined ? weakBatches : sp.weakBatches,
               }
             : sp
         );
@@ -1613,20 +1701,37 @@ export function AppProvider({ children }) {
 
   const orderTotals = (order) => {
     const farmerTotals = order.farmerLines.map((l) => lineTotals(l, { additiveWeak: true }));
-    const customerTotals = order.customerLines.map(lineTotals);
+    const customerTotals = order.customerLines.map((l) => lineTotals(l, { additiveWeak: true }));
 
     const pickupWeight = farmerTotals.reduce((s, t) => s + t.weightKg, 0);
     const deliveryWeight = customerTotals.reduce((s, t) => s + t.weightKg, 0);
     const pickupPieces = farmerTotals.reduce((s, t) => s + t.pieces, 0);
     const deliveryPieces = customerTotals.reduce((s, t) => s + t.pieces, 0);
-    // A trade is priced either per-kg or per-piece — set per party when the
-    // order is created — and in practice a whole order is one or the
-    // other (a trader doesn't mix the two within the same trip). Taking
-    // the first line's unit as the order's unit lets shortage/rate math
-    // use pieces instead of kg when that's what was actually weighed —
-    // some trades are piece-only and never get a kg weight entered.
-    const pickupUnit = order.farmerLines[0]?.rateUnit === 'piece' ? 'piece' : 'kg';
-    const deliveryUnit = order.customerLines[0]?.rateUnit === 'piece' ? 'piece' : 'kg';
+    // A trade is priced either per-kg or per-piece — set per party when a
+    // line is added — and in practice a whole order is one or the other (a
+    // trader doesn't mix the two within the same trip). Taking just the
+    // FIRST line's unit broke down the moment a later line used the other
+    // one: that line's own real quantity is still billed correctly, but
+    // its physical pieces/kg would silently vanish from pickupWeight/
+    // shortageQty/shortagePct/avgRate, since those pick ONE number
+    // (pickupWeight OR pickupPieces) for the whole side. Picking whichever
+    // unit accounts for most of that side's money, instead of just list
+    // order, is a better default for the common (non-mixed) case; the
+    // farmerUnitsMixed/customerUnitsMixed flags below let the UI warn the
+    // trader instead of silently showing a wrong number when lines really
+    // do disagree.
+    const farmerLineUnits = order.farmerLines.map((l) => (l.rateUnit === 'piece' ? 'piece' : 'kg'));
+    const customerLineUnits = order.customerLines.map((l) => (l.rateUnit === 'piece' ? 'piece' : 'kg'));
+    const farmerTotalAmount = farmerTotals.reduce((s, t) => s + t.amount, 0);
+    const farmerPieceAmount = farmerTotals.reduce((s, t, i) => s + (farmerLineUnits[i] === 'piece' ? t.amount : 0), 0);
+    const customerTotalAmount = customerTotals.reduce((s, t) => s + t.amount, 0);
+    const customerPieceAmount = customerTotals.reduce((s, t, i) => s + (customerLineUnits[i] === 'piece' ? t.amount : 0), 0);
+    const pickupUnit =
+      farmerTotalAmount > 0 ? (farmerPieceAmount > farmerTotalAmount / 2 ? 'piece' : 'kg') : farmerLineUnits[0] || 'kg';
+    const deliveryUnit =
+      customerTotalAmount > 0 ? (customerPieceAmount > customerTotalAmount / 2 ? 'piece' : 'kg') : customerLineUnits[0] || 'kg';
+    const farmerUnitsMixed = farmerLineUnits.some((u) => u !== farmerLineUnits[0]);
+    const customerUnitsMixed = customerLineUnits.some((u) => u !== customerLineUnits[0]);
     const purchaseCost = farmerTotals.reduce((s, t) => s + t.amount, 0);
     const customerDue = customerTotals.reduce((s, t) => s + t.due, 0);
     const farmerDue = farmerTotals.reduce((s, t) => s + t.due, 0);
@@ -1677,11 +1782,20 @@ export function AppProvider({ children }) {
     // in whichever unit the order is actually priced in — kg normally,
     // but pieces for a piece-only trade where weight may never get
     // entered (pickupWeight/deliveryWeight would just be 0 there).
+    // Subtracting pickupQty from deliveryQty only makes sense when both
+    // sides were measured in the SAME unit — if the farmer side ended up
+    // priced in kg but the customer side in piece (or vice versa),
+    // "shortage" would blend a weight with a piece count into one
+    // meaningless number. shortageUnitMismatch flags that case so the UI
+    // can say the number isn't reliable instead of silently showing one;
+    // shortageQty/shortagePct/shortageValue fall back to 0 rather than
+    // NaN/garbage so nothing downstream that adds them up breaks.
     const shortageUnit = pickupUnit;
+    const shortageUnitMismatch = pickupUnit !== deliveryUnit;
     const pickupQty = pickupUnit === 'piece' ? pickupPieces : pickupWeight;
     const deliveryQty = deliveryUnit === 'piece' ? deliveryPieces : deliveryWeight;
-    const shortageQty = pickupQty - deliveryQty;
-    const shortagePct = pickupQty > 0 ? (shortageQty / pickupQty) * 100 : 0;
+    const shortageQty = shortageUnitMismatch ? 0 : pickupQty - deliveryQty;
+    const shortagePct = !shortageUnitMismatch && pickupQty > 0 ? (shortageQty / pickupQty) * 100 : 0;
     const avgRate = pickupQty > 0 ? purchaseCost / pickupQty : 0;
     const shortageValue = shortageQty * avgRate;
 
@@ -1724,6 +1838,9 @@ export function AppProvider({ children }) {
       deliveryPieces,
       pickupUnit,
       deliveryUnit,
+      farmerUnitsMixed,
+      customerUnitsMixed,
+      shortageUnitMismatch,
       purchaseCost,
       saleRevenue,
       customerDue,
@@ -1819,6 +1936,8 @@ export function AppProvider({ children }) {
               weightKg: b.weightKg,
               rate: b.rate,
               amount: b.amount,
+              normalAmount: b.normalAmount,
+              weakBatches: b.weakBatches,
             }));
           rows.push({
             orderId: o.id,
@@ -1827,7 +1946,10 @@ export function AppProvider({ children }) {
             rateUnit: line.rateUnit,
             pieces: lt.pieces,
             weightKg: lt.weightKg,
+            normalQuantity: lt.normalQuantity,
             amount: lt.amount,
+            normalAmount: lt.normalAmount,
+            weakBatches: lt.weakBatches,
             due: lt.due,
             groups,
             shortageQty: ot.shortageQty,
@@ -1875,6 +1997,8 @@ export function AppProvider({ children }) {
               weightKg: b.weightKg,
               rate: b.rate,
               amount: b.amount,
+              normalAmount: b.normalAmount,
+              weakBatches: b.weakBatches,
             }));
           rows.push({
             orderId: o.id,
@@ -1883,7 +2007,10 @@ export function AppProvider({ children }) {
             rateUnit: line.rateUnit,
             pieces: lt.pieces,
             weightKg: lt.weightKg,
+            normalQuantity: lt.normalQuantity,
             amount: lt.amount,
+            normalAmount: lt.normalAmount,
+            weakBatches: lt.weakBatches,
             due: lt.due,
             groups,
             shortageQty: ot.shortageQty,
