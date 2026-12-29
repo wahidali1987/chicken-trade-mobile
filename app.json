@@ -2,7 +2,7 @@
   "expo": {
     "name": "Poultry Trade",
     "slug": "chicken-trade-app",
-    "version": "1.0.17",
+    "version": "1.0.18",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "icon": "./assets/icon.png",
