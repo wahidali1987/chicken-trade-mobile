@@ -84,6 +84,17 @@ export function initLocalDb() {
   // offline/sync.js.
   ensureColumn('farmers', 'deleted_payment_ids', 'TEXT');
   ensureColumn('customers', 'deleted_payment_ids', 'TEXT');
+  // Catch-all JSON blob for any farmer/customer field that isn't one of
+  // the "core" ones above (e.g. birdTypes — which bird types this party
+  // deals in, purely informational) — same idea as orders' own `data`
+  // column. A future new field rides in here with NO schema change
+  // anywhere (local table, Supabase table, or this file): AppContext just
+  // starts passing it in the farmer/customer object, and it's
+  // automatically picked up by pickExtra below and spread back out by
+  // rowToFarmer/rowToCustomer. Only add a real dedicated column for a
+  // field that needs to be queried/filtered in SQL directly.
+  ensureColumn('farmers', 'extra', 'TEXT');
+  ensureColumn('customers', 'extra', 'TEXT');
   // Daily-wage ('roz') vs monthly-salary staff — `pay_rate` is per-day for
   // the former, per-month for the latter. `earnings` is what they've
   // worked/are owed (one entry per day-batch or per month); `payments` is
@@ -119,6 +130,33 @@ function parsePayments(raw) {
   }
 }
 
+function parseExtra(raw) {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+// Every farmer/customer field NOT in `coreFields` rides in the `extra`
+// JSON blob instead of its own column — see the `extra` column note in
+// initLocalDb above. Called on every write path (insert/update/merge/
+// finalize) against the full farmer/customer object so any extra key
+// already on it (from a previous rowToFarmer/rowToCustomer read) survives.
+export function pickExtra(obj, coreFields) {
+  const core = new Set(coreFields);
+  const extra = {};
+  Object.keys(obj || {}).forEach((k) => {
+    if (!core.has(k)) extra[k] = obj[k];
+  });
+  return extra;
+}
+
+export const FARMER_CORE_FIELDS = ['id', 'name', 'mobile', 'area', 'district', 'state', 'pincode', 'defaultRate', 'archived', 'payments', 'deletedPaymentIds'];
+export const CUSTOMER_CORE_FIELDS = ['id', 'name', 'mobile', 'address', 'district', 'state', 'pincode', 'defaultRate', 'archived', 'payments', 'deletedPaymentIds'];
+
 function rowToFarmer(r) {
   return {
     id: r.id,
@@ -132,6 +170,7 @@ function rowToFarmer(r) {
     archived: !!r.archived,
     payments: parsePayments(r.payments),
     deletedPaymentIds: parsePayments(r.deleted_payment_ids),
+    ...parseExtra(r.extra),
   };
 }
 
@@ -148,6 +187,7 @@ function rowToCustomer(r) {
     archived: !!r.archived,
     payments: parsePayments(r.payments),
     deletedPaymentIds: parsePayments(r.deleted_payment_ids),
+    ...parseExtra(r.extra),
   };
 }
 
@@ -194,9 +234,9 @@ export function loadAllLocal() {
 // ---- farmers ----
 export function localInsertFarmer(f) {
   db.runSync(
-    `INSERT INTO farmers (id, name, mobile, area, district, state, pincode, default_rate, archived, payments, deleted_payment_ids, pending_op, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'insert', ?)`,
-    [f.id, f.name, f.mobile || '', f.area || '', f.district || '', f.state || '', f.pincode || '', f.defaultRate || 0, f.archived ? 1 : 0, JSON.stringify(f.payments || []), JSON.stringify(f.deletedPaymentIds || []), Date.now()]
+    `INSERT INTO farmers (id, name, mobile, area, district, state, pincode, default_rate, archived, payments, deleted_payment_ids, extra, pending_op, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'insert', ?)`,
+    [f.id, f.name, f.mobile || '', f.area || '', f.district || '', f.state || '', f.pincode || '', f.defaultRate || 0, f.archived ? 1 : 0, JSON.stringify(f.payments || []), JSON.stringify(f.deletedPaymentIds || []), JSON.stringify(pickExtra(f, FARMER_CORE_FIELDS)), Date.now()]
   );
 }
 
@@ -205,18 +245,18 @@ export function localUpdateFarmer(id, patch) {
   if (!current) return;
   const next = { ...rowToFarmer(current), ...patch };
   db.runSync(
-    `UPDATE farmers SET name=?, mobile=?, area=?, district=?, state=?, pincode=?, default_rate=?, archived=?, payments=?, deleted_payment_ids=?,
+    `UPDATE farmers SET name=?, mobile=?, area=?, district=?, state=?, pincode=?, default_rate=?, archived=?, payments=?, deleted_payment_ids=?, extra=?,
      pending_op = COALESCE(pending_op, 'update'), updated_at=? WHERE id=?`,
-    [next.name, next.mobile, next.area, next.district, next.state, next.pincode, next.defaultRate, next.archived ? 1 : 0, JSON.stringify(next.payments || []), JSON.stringify(next.deletedPaymentIds || []), Date.now(), id]
+    [next.name, next.mobile, next.area, next.district, next.state, next.pincode, next.defaultRate, next.archived ? 1 : 0, JSON.stringify(next.payments || []), JSON.stringify(next.deletedPaymentIds || []), JSON.stringify(pickExtra(next, FARMER_CORE_FIELDS)), Date.now(), id]
   );
 }
 
 // ---- customers ----
 export function localInsertCustomer(c) {
   db.runSync(
-    `INSERT INTO customers (id, name, mobile, address, district, state, pincode, default_rate, archived, payments, deleted_payment_ids, pending_op, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'insert', ?)`,
-    [c.id, c.name, c.mobile || '', c.address || '', c.district || '', c.state || '', c.pincode || '', c.defaultRate || 0, c.archived ? 1 : 0, JSON.stringify(c.payments || []), JSON.stringify(c.deletedPaymentIds || []), Date.now()]
+    `INSERT INTO customers (id, name, mobile, address, district, state, pincode, default_rate, archived, payments, deleted_payment_ids, extra, pending_op, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'insert', ?)`,
+    [c.id, c.name, c.mobile || '', c.address || '', c.district || '', c.state || '', c.pincode || '', c.defaultRate || 0, c.archived ? 1 : 0, JSON.stringify(c.payments || []), JSON.stringify(c.deletedPaymentIds || []), JSON.stringify(pickExtra(c, CUSTOMER_CORE_FIELDS)), Date.now()]
   );
 }
 
@@ -225,9 +265,9 @@ export function localUpdateCustomer(id, patch) {
   if (!current) return;
   const next = { ...rowToCustomer(current), ...patch };
   db.runSync(
-    `UPDATE customers SET name=?, mobile=?, address=?, district=?, state=?, pincode=?, default_rate=?, archived=?, payments=?, deleted_payment_ids=?,
+    `UPDATE customers SET name=?, mobile=?, address=?, district=?, state=?, pincode=?, default_rate=?, archived=?, payments=?, deleted_payment_ids=?, extra=?,
      pending_op = COALESCE(pending_op, 'update'), updated_at=? WHERE id=?`,
-    [next.name, next.mobile, next.address, next.district, next.state, next.pincode, next.defaultRate, next.archived ? 1 : 0, JSON.stringify(next.payments || []), JSON.stringify(next.deletedPaymentIds || []), Date.now(), id]
+    [next.name, next.mobile, next.address, next.district, next.state, next.pincode, next.defaultRate, next.archived ? 1 : 0, JSON.stringify(next.payments || []), JSON.stringify(next.deletedPaymentIds || []), JSON.stringify(pickExtra(next, CUSTOMER_CORE_FIELDS)), Date.now(), id]
   );
 }
 
@@ -325,12 +365,12 @@ export function getPendingCount() {
 export function mergePulledFarmers(rows) {
   rows.forEach((f) => {
     db.runSync(
-      `INSERT INTO farmers (id, name, mobile, area, district, state, pincode, default_rate, archived, payments, deleted_payment_ids, pending_op, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+      `INSERT INTO farmers (id, name, mobile, area, district, state, pincode, default_rate, archived, payments, deleted_payment_ids, extra, pending_op, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
        ON CONFLICT(id) DO UPDATE SET name=excluded.name, mobile=excluded.mobile, area=excluded.area,
        district=excluded.district, state=excluded.state, pincode=excluded.pincode, default_rate=excluded.default_rate,
-       archived=excluded.archived, payments=excluded.payments, deleted_payment_ids=excluded.deleted_payment_ids, updated_at=excluded.updated_at WHERE farmers.pending_op IS NULL`,
-      [f.id, f.name, f.mobile || '', f.area || '', f.district || '', f.state || '', f.pincode || '', f.defaultRate || 0, f.archived ? 1 : 0, JSON.stringify(f.payments || []), JSON.stringify(f.deletedPaymentIds || []), Date.now()]
+       archived=excluded.archived, payments=excluded.payments, deleted_payment_ids=excluded.deleted_payment_ids, extra=excluded.extra, updated_at=excluded.updated_at WHERE farmers.pending_op IS NULL`,
+      [f.id, f.name, f.mobile || '', f.area || '', f.district || '', f.state || '', f.pincode || '', f.defaultRate || 0, f.archived ? 1 : 0, JSON.stringify(f.payments || []), JSON.stringify(f.deletedPaymentIds || []), JSON.stringify(pickExtra(f, FARMER_CORE_FIELDS)), Date.now()]
     );
   });
 }
@@ -338,12 +378,12 @@ export function mergePulledFarmers(rows) {
 export function mergePulledCustomers(rows) {
   rows.forEach((c) => {
     db.runSync(
-      `INSERT INTO customers (id, name, mobile, address, district, state, pincode, default_rate, archived, payments, deleted_payment_ids, pending_op, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+      `INSERT INTO customers (id, name, mobile, address, district, state, pincode, default_rate, archived, payments, deleted_payment_ids, extra, pending_op, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
        ON CONFLICT(id) DO UPDATE SET name=excluded.name, mobile=excluded.mobile, address=excluded.address,
        district=excluded.district, state=excluded.state, pincode=excluded.pincode, default_rate=excluded.default_rate,
-       archived=excluded.archived, payments=excluded.payments, deleted_payment_ids=excluded.deleted_payment_ids, updated_at=excluded.updated_at WHERE customers.pending_op IS NULL`,
-      [c.id, c.name, c.mobile || '', c.address || '', c.district || '', c.state || '', c.pincode || '', c.defaultRate || 0, c.archived ? 1 : 0, JSON.stringify(c.payments || []), JSON.stringify(c.deletedPaymentIds || []), Date.now()]
+       archived=excluded.archived, payments=excluded.payments, deleted_payment_ids=excluded.deleted_payment_ids, extra=excluded.extra, updated_at=excluded.updated_at WHERE customers.pending_op IS NULL`,
+      [c.id, c.name, c.mobile || '', c.address || '', c.district || '', c.state || '', c.pincode || '', c.defaultRate || 0, c.archived ? 1 : 0, JSON.stringify(c.payments || []), JSON.stringify(c.deletedPaymentIds || []), JSON.stringify(pickExtra(c, CUSTOMER_CORE_FIELDS)), Date.now()]
     );
   });
 }
@@ -493,18 +533,18 @@ export function finalizeOrderAfterSync(order) {
 
 export function finalizeFarmerAfterSync(farmer) {
   db.runSync(
-    `UPDATE farmers SET name=?, mobile=?, area=?, district=?, state=?, pincode=?, default_rate=?, archived=?, payments=?, deleted_payment_ids=?,
+    `UPDATE farmers SET name=?, mobile=?, area=?, district=?, state=?, pincode=?, default_rate=?, archived=?, payments=?, deleted_payment_ids=?, extra=?,
      pending_op=NULL, updated_at=? WHERE id=?`,
     [farmer.name, farmer.mobile || '', farmer.area || '', farmer.district || '', farmer.state || '', farmer.pincode || '',
-     farmer.defaultRate || 0, farmer.archived ? 1 : 0, JSON.stringify(farmer.payments || []), JSON.stringify(farmer.deletedPaymentIds || []), Date.now(), farmer.id]
+     farmer.defaultRate || 0, farmer.archived ? 1 : 0, JSON.stringify(farmer.payments || []), JSON.stringify(farmer.deletedPaymentIds || []), JSON.stringify(pickExtra(farmer, FARMER_CORE_FIELDS)), Date.now(), farmer.id]
   );
 }
 
 export function finalizeCustomerAfterSync(customer) {
   db.runSync(
-    `UPDATE customers SET name=?, mobile=?, address=?, district=?, state=?, pincode=?, default_rate=?, archived=?, payments=?, deleted_payment_ids=?,
+    `UPDATE customers SET name=?, mobile=?, address=?, district=?, state=?, pincode=?, default_rate=?, archived=?, payments=?, deleted_payment_ids=?, extra=?,
      pending_op=NULL, updated_at=? WHERE id=?`,
     [customer.name, customer.mobile || '', customer.address || '', customer.district || '', customer.state || '', customer.pincode || '',
-     customer.defaultRate || 0, customer.archived ? 1 : 0, JSON.stringify(customer.payments || []), JSON.stringify(customer.deletedPaymentIds || []), Date.now(), customer.id]
+     customer.defaultRate || 0, customer.archived ? 1 : 0, JSON.stringify(customer.payments || []), JSON.stringify(customer.deletedPaymentIds || []), JSON.stringify(pickExtra(customer, CUSTOMER_CORE_FIELDS)), Date.now(), customer.id]
   );
 }

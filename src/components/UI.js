@@ -1,5 +1,5 @@
 import React, { useState, forwardRef } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, Modal, FlatList, Platform, Image, Alert } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, Modal, FlatList, Platform, Image, Alert, Linking } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { DrawerActions, useNavigation } from '@react-navigation/native';
 import DateTimePicker from '@react-native-community/datetimepicker';
@@ -232,6 +232,53 @@ export function ChoiceChips({ options, value, onChange }) {
         );
       })}
     </View>
+  );
+}
+
+// Same look as ChoiceChips, but any number of chips can be toggled on at
+// once — `value` is an array of selected option strings, not one string.
+export function MultiChoiceChips({ options, value, onToggle }) {
+  const selected = value || [];
+  return (
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+      {options.map((opt) => {
+        const active = selected.includes(opt);
+        return (
+          <TouchableOpacity
+            key={opt}
+            onPress={() => onToggle(opt)}
+            style={[
+              styles.chip,
+              {
+                backgroundColor: active ? colors.accent : colors.card,
+                borderColor: active ? colors.accent : colors.border,
+              },
+            ]}
+          >
+            <Text style={{ fontSize: 12, fontWeight: active ? '700' : '400', color: active ? '#fff' : colors.textSecondary }}>
+              {opt}
+            </Text>
+          </TouchableOpacity>
+        );
+      })}
+    </View>
+  );
+}
+
+// Tappable phone number — opens the device's own dialer (tel: link), same
+// as tapping a number anywhere else on Android/iOS. Renders nothing when
+// there's no number, so call sites don't need their own "if mobile" guard.
+export function CallButton({ phone, style }) {
+  if (!phone) return null;
+  return (
+    <TouchableOpacity
+      onPress={() => Linking.openURL(`tel:${phone}`)}
+      style={[{ flexDirection: 'row', alignItems: 'center', gap: 4 }, style]}
+      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+    >
+      <Text style={{ fontSize: 13 }}>{'📞'}</Text>
+      <Text style={{ fontSize: 13, fontWeight: '600', color: colors.accent }}>{phone}</Text>
+    </TouchableOpacity>
   );
 }
 

@@ -108,6 +108,7 @@ export const translations = {
 
     newOrder_title: 'Naya order',
     field_birdType: 'Bird ka type',
+    field_birdTypesReared: 'Bird types (jo ye rakhte hain)',
     newOrder_loadingFarmers: 'Loading — farmers',
     newOrder_unloadingCustomers: 'Unloading — customers',
     newOrder_assignStaff: 'Staff assign karein',
@@ -515,6 +516,7 @@ export const translations = {
 
     newOrder_title: 'नया ऑर्डर',
     field_birdType: 'पक्षी का प्रकार',
+    field_birdTypesReared: 'बर्ड टाइप (जो ये रखते हैं)',
     newOrder_loadingFarmers: 'लोडिंग — किसान',
     newOrder_unloadingCustomers: 'अनलोडिंग — ग्राहक',
     newOrder_assignStaff: 'स्टाफ असाइन करें',
@@ -922,6 +924,7 @@ export const translations = {
 
     newOrder_title: 'New Order',
     field_birdType: 'Bird Type',
+    field_birdTypesReared: 'Bird types (that they keep)',
     newOrder_loadingFarmers: 'Loading — Farmers',
     newOrder_unloadingCustomers: 'Unloading — Customers',
     newOrder_assignStaff: 'Assign Staff',

@@ -993,17 +993,19 @@ export function AppProvider({ children }) {
           .reverse(); // newest first, for display
       }
 
+      // A monthly staff member's fixed salary is owed automatically, one
+      // month at a time (via monthlyBreakdown below) — their due/advance
+      // is purely rate-vs-payments and has nothing to do with earnings.
+      // An order's "Staff" expense still lands as an earning entry here
+      // (regardless of pay type) so it's visible in their history and
+      // gets cleaned up if the expense is deleted, but for a monthly
+      // staff member it's informational only — it must NOT add to what
+      // they're owed or get silently netted against their salary
+      // payments/advance, since that pool is for salary only.
       const totalEarned = isMonthly ? rate : (member?.earnings || []).reduce((s, e) => s + Number(e.amount || 0), 0);
-      // Computed from the raw totals (not summed from monthlyBreakdown's
-      // per-month `paid`, which is clamped to at most one month's rate
-      // each) so a pool leftover after every known month is covered still
-      // shows up as an overall advance instead of silently disappearing.
       const net = isMonthly ? rate * monthlyBreakdown.length - totalPaid : totalEarned - totalPaid;
       return {
-        // Monthly staff have no earning concept — any stray entry here
-        // (e.g. logged before this distinction existed) is hidden rather
-        // than left showing in a history list that otherwise never gets one.
-        earnings: isMonthly ? [] : member?.earnings || [],
+        earnings: member?.earnings || [],
         payments,
         monthlyBreakdown,
         totalEarned,
@@ -1321,36 +1323,26 @@ export function AppProvider({ children }) {
       // removeExpense below identify this exact entry instead of relying
       // on its position in the array.
       const expenseId = newId();
-      // A "Staff" expense is money actually handed to one specific staff
-      // member during this trip — instead of making the trader re-enter
-      // it separately on Manage Staff, logging it here already lands on
-      // that staff's payroll. Daily ('roz') staff have no fixed salary to
-      // pay against, so it goes in as an EARNING (stays owed until the
-      // trader separately records paying them in the staff Payment tab).
-      // Monthly staff's due is just their fixed salary minus payments —
-      // they have no earning concept at all — so for them this amount
-      // goes straight in as a PAYMENT instead, reducing that due directly.
-      // `staffEarningId`/`staffPaymentId` link back to whichever one was
-      // created so deleting this expense also removes it, instead of
-      // leaving an orphaned entry behind.
+      // A "Staff" expense is money owed to one specific staff member for
+      // this trip — instead of making the trader re-enter it separately
+      // on Manage Staff, logging it here already lands on that staff's
+      // payroll as an EARNING (owed until the trader separately records
+      // paying them in the staff Payment tab), regardless of whether
+      // they're paid daily or monthly. `staffEarningId` links back to it
+      // so deleting this expense also removes it, instead of leaving an
+      // orphaned entry behind.
       let staffEarningId = null;
-      let staffPaymentId = null;
       if (expense.type === 'Staff' && expense.staffId) {
         const order = orders.find((o) => o.id === orderId);
-        const member = staff.find((s) => s.id === expense.staffId);
         const date = order?.date || new Date().toISOString().slice(0, 10);
         const note = `${t('order_hash')} #${shortOrderId(orderId)}${expense.note ? ` — ${expense.note}` : ''}`;
-        if (member?.payType === 'monthly') {
-          staffPaymentId = addStaffPayment(expense.staffId, { date, amount: expense.amount, paymentMode: 'cash', note });
-        } else {
-          staffEarningId = addStaffEarning(expense.staffId, { date, amount: expense.amount, note });
-        }
+        staffEarningId = addStaffEarning(expense.staffId, { date, amount: expense.amount, note });
       }
       updateOrder(orderId, (o) => ({
-        expenses: [...o.expenses, { ...expense, id: expenseId, staffEarningId, staffPaymentId, createdAt: Date.now() }],
+        expenses: [...o.expenses, { ...expense, id: expenseId, staffEarningId, createdAt: Date.now() }],
       }));
     },
-    [updateOrder, orders, staff, addStaffEarning, addStaffPayment, t]
+    [updateOrder, orders, addStaffEarning, t]
   );
 
   const removeExpense = useCallback(

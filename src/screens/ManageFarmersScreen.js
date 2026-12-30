@@ -2,12 +2,12 @@ import React, { useState } from 'react';
 import { View, Text, ScrollView, TouchableOpacity, StyleSheet, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useApp } from '../context/AppContext';
-import { Card, PrimaryButton, LabeledInput, SelectDropdown, ScreenHeader, ChoiceChips, StatBox } from '../components/UI';
+import { Card, PrimaryButton, LabeledInput, SelectDropdown, ScreenHeader, ChoiceChips, MultiChoiceChips, StatBox, CallButton } from '../components/UI';
 import { colors, spacing, type } from '../theme';
 import { INDIAN_STATES, DISTRICTS_BY_STATE } from '../data/constants';
 
 export default function ManageFarmersScreen({ navigation }) {
-  const { farmers, addFarmer, updateFarmer, archiveFarmer, farmerLedger, isReadOnly, t } = useApp();
+  const { farmers, addFarmer, updateFarmer, archiveFarmer, farmerLedger, birdTypes, isReadOnly, t } = useApp();
   const [showArchived, setShowArchived] = useState(false);
   const [search, setSearch] = useState('');
   // null = show everyone; 'due'/'advance' = tapped a summary StatBox,
@@ -21,6 +21,12 @@ export default function ManageFarmersScreen({ navigation }) {
   const [state, setState] = useState('');
   const [district, setDistrict] = useState('');
   const [pincode, setPincode] = useState('');
+  const [birdTypeKeys, setBirdTypeKeys] = useState([]);
+
+  const toggleBirdType = (label) => {
+    const key = birdTypes.find((bt) => bt.label === label)?.key || label;
+    setBirdTypeKeys((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+  };
 
   const submit = async () => {
     if (isReadOnly) return;
@@ -29,13 +35,14 @@ export default function ManageFarmersScreen({ navigation }) {
       return;
     }
     try {
-      await addFarmer({ name, mobile, area, district, state, pincode, defaultRate: 0 });
+      await addFarmer({ name, mobile, area, district, state, pincode, defaultRate: 0, birdTypes: birdTypeKeys });
       setName('');
       setMobile('');
       setArea('');
       setState('');
       setDistrict('');
       setPincode('');
+      setBirdTypeKeys([]);
       setShowAdd(false);
     } catch (e) {
       Alert.alert('Farmer add nahi ho paya', e.message || 'Dobara try karein');
@@ -154,7 +161,13 @@ export default function ManageFarmersScreen({ navigation }) {
                 <Text style={[type.small, { marginTop: 4 }]}>
                   {[f.area, f.district, f.state, f.pincode].filter(Boolean).join(', ') || 'Address set nahi'}
                 </Text>
+                {(f.birdTypes || []).length > 0 ? (
+                  <Text style={[type.small, { marginTop: 2, color: colors.accent }]}>
+                    {(f.birdTypes || []).map((k) => birdTypes.find((bt) => bt.key === k)?.label || k).join(', ')}
+                  </Text>
+                ) : null}
               </TouchableOpacity>
+              {f.mobile ? <CallButton phone={f.mobile} style={{ marginTop: spacing.xs }} /> : null}
               {!isReadOnly ? (
                 <View style={{ flexDirection: 'row', gap: spacing.md, marginTop: spacing.sm }}>
                   <TouchableOpacity onPress={() => setEditingId(editingId === f.id ? null : f.id)}>
@@ -214,6 +227,14 @@ export default function ManageFarmersScreen({ navigation }) {
                 onChangeText={setPincode}
                 keyboardType="numeric"
               />
+              <View style={{ marginBottom: spacing.sm }}>
+                <Text style={[type.label, { marginBottom: 6 }]}>{t('field_birdTypesReared')}</Text>
+                <MultiChoiceChips
+                  options={birdTypes.map((bt) => bt.label)}
+                  value={birdTypeKeys.map((k) => birdTypes.find((bt) => bt.key === k)?.label || k)}
+                  onToggle={toggleBirdType}
+                />
+              </View>
               <PrimaryButton title={t('btn_add')} onPress={submit} />
             </>
           )}
@@ -225,13 +246,19 @@ export default function ManageFarmersScreen({ navigation }) {
 }
 
 function EditFarmerForm({ farmer, onSave, onClose }) {
-  const { t } = useApp();
+  const { t, birdTypes } = useApp();
   const [name, setName] = useState(farmer.name);
   const [mobile, setMobile] = useState(farmer.mobile);
   const [area, setArea] = useState(farmer.area);
   const [state, setState] = useState(farmer.state);
   const [district, setDistrict] = useState(farmer.district);
   const [pincode, setPincode] = useState(farmer.pincode);
+  const [birdTypeKeys, setBirdTypeKeys] = useState(farmer.birdTypes || []);
+
+  const toggleBirdType = (label) => {
+    const key = birdTypes.find((bt) => bt.label === label)?.key || label;
+    setBirdTypeKeys((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+  };
 
   return (
     <View style={{ marginTop: spacing.sm }}>
@@ -255,10 +282,18 @@ function EditFarmerForm({ farmer, onSave, onClose }) {
         placeholder={state ? 'Select karein' : 'Pehle state select karein'}
       />
       <LabeledInput label={t('field_pincode')} value={pincode} onChangeText={setPincode} keyboardType="numeric" />
+      <View style={{ marginBottom: spacing.sm }}>
+        <Text style={[type.label, { marginBottom: 6 }]}>{t('field_birdTypesReared')}</Text>
+        <MultiChoiceChips
+          options={birdTypes.map((bt) => bt.label)}
+          value={birdTypeKeys.map((k) => birdTypes.find((bt) => bt.key === k)?.label || k)}
+          onToggle={toggleBirdType}
+        />
+      </View>
       <PrimaryButton
         title={t('btn_save')}
         onPress={() => {
-          onSave(farmer.id, { name, mobile, area, state, district, pincode });
+          onSave(farmer.id, { name, mobile, area, state, district, pincode, birdTypes: birdTypeKeys });
           onClose();
         }}
       />

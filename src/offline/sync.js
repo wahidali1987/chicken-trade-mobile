@@ -10,6 +10,9 @@ import {
   finalizeFarmerAfterSync,
   finalizeCustomerAfterSync,
   finalizeStaffAfterSync,
+  pickExtra,
+  FARMER_CORE_FIELDS,
+  CUSTOMER_CORE_FIELDS,
 } from '../db/localDb';
 
 function orderPayload(order) {
@@ -192,6 +195,7 @@ export async function pushPending(traderId) {
     archived: f.archived,
     payments: f.payments || [],
     deleted_payment_ids: f.deletedPaymentIds || [],
+    extra: pickExtra(f, FARMER_CORE_FIELDS),
   }));
   await pushPartyPayments('customers', traderId, (c) => ({
     id: c.id,
@@ -205,6 +209,7 @@ export async function pushPending(traderId) {
     archived: c.archived,
     payments: c.payments || [],
     deleted_payment_ids: c.deletedPaymentIds || [],
+    extra: pickExtra(c, CUSTOMER_CORE_FIELDS),
   }));
   await pushOrders(traderId);
   // Staff creation always happens online-only (edge function); only
@@ -230,11 +235,13 @@ export async function pullAll(traderId) {
     id: r.id, name: r.name, mobile: r.mobile, area: r.area, district: r.district,
     state: r.state, pincode: r.pincode, defaultRate: r.default_rate, archived: r.archived,
     payments: r.payments || [], deletedPaymentIds: r.deleted_payment_ids || [],
+    ...(r.extra || {}),
   })));
   mergePulledCustomers((customers || []).map((r) => ({
     id: r.id, name: r.name, mobile: r.mobile, address: r.address, district: r.district,
     state: r.state, pincode: r.pincode, defaultRate: r.default_rate, archived: r.archived,
     payments: r.payments || [], deletedPaymentIds: r.deleted_payment_ids || [],
+    ...(r.extra || {}),
   })));
   mergePulledStaff((staff || []).map((r) => ({
     id: r.id, name: r.name, mobile: r.mobile, role: r.role, active: r.active,

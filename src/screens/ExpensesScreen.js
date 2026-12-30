@@ -58,9 +58,19 @@ export default function ExpensesScreen({ route }) {
       Alert.alert('Amount daalein');
       return;
     }
-    if (type_ === 'Staff' && !staffId) {
-      Alert.alert('Staff select karein');
-      return;
+    if (type_ === 'Staff') {
+      if (!staffId) {
+        Alert.alert('Staff select karein');
+        return;
+      }
+      // Only one "Staff" expense per staff member per order — this
+      // becomes their earning for the whole trip, so a second entry
+      // for the same person here would double-count it.
+      const alreadyAdded = order.expenses.some((e) => e.type === 'Staff' && e.staffId === staffId);
+      if (alreadyAdded) {
+        Alert.alert(`${staffName(staffId)} ka expense is order me already add ho chuka hai`);
+        return;
+      }
     }
     addExpense(orderId, {
       type: type_,

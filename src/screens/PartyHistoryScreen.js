@@ -2,7 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import { View, Text, ScrollView, TouchableOpacity, StyleSheet, Modal, Image, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useApp } from '../context/AppContext';
-import { Card, PrimaryButton, LabeledInput, SelectDropdown, ChoiceChips, StatBox, Pill, DateField, PdfExportRow, DharaPhotoField } from '../components/UI';
+import { Card, PrimaryButton, LabeledInput, SelectDropdown, ChoiceChips, StatBox, Pill, DateField, PdfExportRow, DharaPhotoField, CallButton } from '../components/UI';
 import { colors, spacing, radius, type } from '../theme';
 import { INDIAN_STATES, DISTRICTS_BY_STATE } from '../data/constants';
 import { shortOrderId } from '../utils/format';
@@ -425,7 +425,10 @@ export default function PartyHistoryScreen({ route, navigation }) {
         <Card>
           {!editing ? (
             <>
-              <Row label={t('field_mobile')} value={party.mobile || '—'} />
+              <View style={styles.rowBetween}>
+                <Text style={{ fontSize: 13, color: colors.textSecondary }}>{t('field_mobile')}</Text>
+                {party.mobile ? <CallButton phone={party.mobile} /> : <Text style={{ fontSize: 13, fontWeight: '600', color: colors.text }}>{'—'}</Text>}
+              </View>
               <Row label={isFarmer ? t('field_area') : t('field_address')} value={(isFarmer ? party.area : party.address) || '—'} />
               <Row label={t('field_district')} value={party.district || '—'} />
               <Row label={t('field_state')} value={party.state || '—'} />
